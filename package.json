@@ -1,11 +1,11 @@
 {
-  "name": "hackathon-judging",
+  "name": "@hackwestern/stallion",
   "version": "0.1.0",
   "description": "Plan judge routes and correct scores for strict and generous judges. From Hack Western.",
   "type": "module",
   "license": "MIT",
   "bin": {
-    "hackathon-judging": "bin/cli.js"
+    "stallion": "bin/cli.js"
   },
   "exports": "./src/index.js",
   "files": [
@@ -21,7 +21,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/hackwestern/hackathon-judging.git"
+    "url": "git+https://github.com/hackwestern/stallion.git"
   },
   "private": true
 }

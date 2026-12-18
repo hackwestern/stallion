@@ -1,6 +1,6 @@
 # Guide for AI agents
 
-This repo plans hackathon judging and ranks the results. If someone asks you to set up judging for their event, follow the steps below. If they ask you to change the code, read "Working on the code".
+Stallion plans hackathon judging and ranks the results. If someone asks you to set up judging for their event, follow the steps below. If they ask you to change the code, read "Working on the code".
 
 ## Set up judging for an event
 

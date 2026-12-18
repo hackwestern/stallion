@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Hackathon judging</title>
+<title>Stallion: hackathon judging</title>
 <meta name="description" content="Plan judge routes and correct scores for strict and generous judges. Runs in your browser.">
 <link rel="icon" href="data:,">
 <style>
@@ -38,8 +38,8 @@
 </head>
 <body>
 <main>
-  <h1>Hackathon judging</h1>
-  <p>Know when judging will end, plan who each judge visits, then rank the teams fairly. Everything runs in your browser, so names and scores never leave this page.</p>
+  <h1>Stallion</h1>
+  <p>Hackathon judging that runs on time. Know when it will end, plan who each judge visits, then rank the teams fairly. Everything runs in your browser, so names and scores never leave this page.</p>
 
   <section>
     <h2>1. Plan the routes</h2>
@@ -71,7 +71,7 @@
     <div id="rank-out" aria-live="polite"></div>
   </section>
 
-  <p class="note">From <a href="https://hackwestern.com">Hack Western</a>. Read the <a href="https://github.com/hackwestern/hackathon-judging">code and guide</a>.</p>
+  <p class="note">From <a href="https://hackwestern.com">Hack Western</a>. Read the <a href="https://github.com/hackwestern/stallion">code and guide</a>.</p>
 </main>
 <script type="module">
   import { buildSchedule, judgeRows, readNames, readScores, resultRows, roundTimes, scheduleRows, scoresheetRows, scoreTeams, skippedNote, toCsv } from "./src/index.js";
