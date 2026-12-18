@@ -1,0 +1,27 @@
+{
+  "name": "hackathon-judging",
+  "version": "0.1.0",
+  "description": "Plan judge routes and correct scores for strict and generous judges. From Hack Western.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "hackathon-judging": "bin/cli.js"
+  },
+  "exports": "./src/index.js",
+  "files": [
+    "bin",
+    "src",
+    "examples"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hackwestern/hackathon-judging.git"
+  },
+  "private": true
+}

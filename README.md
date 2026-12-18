@@ -1,0 +1,83 @@
+# Hackathon judging
+
+Plan which team each judge visits, then correct the scores for strict and generous judges. There is no server, database or account to set up.
+
+This is the scheduling and scoring from [Hack Western](https://hackwestern.com), pulled out of our website so other hackathons can use it.
+
+## Use it in your browser
+
+Open **[hackwestern.github.io/hackathon-judging](https://hackwestern.github.io/hackathon-judging/)**. There is nothing to install, and names and scores never leave your computer.
+
+1. Paste your teams and judges, one per line, and choose **Plan routes**.
+2. Download the schedule and the score sheet. Both open in Google Sheets or Excel.
+3. Fill in the score sheet during judging.
+4. Load the filled-in sheet into step 2 of the page and choose **Rank teams**.
+
+List teams in walking order. Numbering tables in a snake, so each row starts where the last one ended, keeps the walks short.
+
+## Ask an AI agent to set it up
+
+Give your agent this repo and your lists of teams and judges:
+
+> Set up judging for our hackathon using https://github.com/hackwestern/hackathon-judging. Follow its AGENTS.md.
+
+[AGENTS.md](AGENTS.md) has the steps, the output formats and what to do when something goes wrong.
+
+## Use the command line
+
+You need [Node.js](https://nodejs.org) 20 or newer.
+
+```sh
+git clone https://github.com/hackwestern/hackathon-judging.git
+cd hackathon-judging
+node bin/cli.js init my-event
+```
+
+Put your names in `my-event/teams.csv` and `my-event/judges.csv`, then run:
+
+```sh
+node bin/cli.js schedule --teams my-event/teams.csv --judges my-event/judges.csv --scoresheet my-event/scores.csv > my-event/schedule.csv
+```
+
+Fill in `my-event/scores.csv` during judging, then run:
+
+```sh
+node bin/cli.js score my-event/scores.csv > my-event/results.csv
+```
+
+Add `--json` to either command for JSON, or run `node bin/cli.js --help` for every option.
+
+## What you get
+
+**The schedule**
+
+- Every team gets three different judges, or another number you choose.
+- Two judges are never at the same team in the same round.
+- Each judge's next stop is the next team on your list. The only long walk is from the last team back to the first.
+
+**The results**
+
+Each judge is compared with the other judges who scored the same teams. A judge who keeps landing below them is probably strict, so their scores go up.
+
+- **Corrected** is the team's average after the correction.
+- **Final** rescales that so an average team gets 5 and the top 10% all get 10. Three scores can't reliably separate the very best teams, so look at those projects again yourselves.
+- **Super likes** break ties in Final. Teams that are still level share a rank.
+
+## Limits
+
+- It needs at least as many teams as judges.
+- It doesn't handle no-shows during the event. If a judge or team drops out, move those visits by hand or leave the scores blank. The scoring copes with missing visits as long as shared teams still link all the judges.
+- If all three of a team's judges are strict and share few other teams, the correction is weaker.
+
+## Use it from code
+
+```js
+import { buildSchedule, scoreTeams } from "./src/index.js";
+
+buildSchedule(["Team 1", "Team 2", "Team 3"], ["Ana", "Ben", "Cy"]);
+scoreTeams([{ judge: "Ana", team: "Team 1", score: 8, superLike: true }]);
+```
+
+Run the tests with `npm test`. One of them checks the results against the database function we used at the event.
+
+MIT licensed.

@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hackathon judging</title>
+<meta name="description" content="Plan judge routes and correct scores for strict and generous judges. Runs in your browser.">
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #0a2a4a; background: #f3f6fb; }
+  main { max-width: 60rem; margin: 0 auto; padding: 2rem 1rem 4rem; }
+  h1 { margin: 0; font-size: 1.75rem; line-height: 1.2; letter-spacing: -0.02em; }
+  h2 { margin: 0; font-size: 1.25rem; }
+  p { margin: 0.25rem 0 0; color: #4f6275; }
+  a { color: #0a5cad; }
+  section { margin-top: 1.5rem; padding: 1.25rem; background: #fff; border: 1px solid #dbe5ef; border-radius: 1rem; }
+  .fields { display: grid; gap: 1rem; margin: 1rem 0; }
+  label { display: grid; gap: 0.25rem; font-weight: 600; }
+  label small { font-weight: 400; color: #4f6275; }
+  textarea, input { width: 100%; padding: 0.6rem 0.75rem; font: inherit; font-weight: 400; color: inherit; background: #fff; border: 1px solid #b9cbdd; border-radius: 0.5rem; }
+  textarea { height: 11rem; resize: vertical; }
+  input[type="number"] { width: 6rem; }
+  .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  button { min-height: 2.75rem; padding: 0 1rem; font: inherit; font-weight: 600; color: #0a2a4a; background: #fff; border: 1px solid #b9cbdd; border-radius: 0.5rem; cursor: pointer; }
+  button.main { color: #fff; background: #0a69c7; border-color: #0a69c7; }
+  :focus-visible { outline: 3px solid #8fc1f0; outline-offset: 1px; }
+  .note { margin-top: 1rem; }
+  .error { color: #a32020; }
+  .scroll { margin-top: 1rem; max-height: 28rem; overflow: auto; border: 1px solid #dbe5ef; border-radius: 0.5rem; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.875rem; white-space: nowrap; }
+  th, td { padding: 0.5rem 0.75rem; text-align: left; border-bottom: 1px solid #e8eef5; }
+  th { position: sticky; top: 0; background: #f3f6fb; }
+  @media (min-width: 40rem) { .fields.two { grid-template-columns: 1fr 1fr; } main { padding-top: 3rem; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Hackathon judging</h1>
+  <p>Plan who each judge visits, then rank the teams fairly. Everything runs in your browser, so names and scores never leave this page.</p>
+
+  <section>
+    <h2>1. Plan the routes</h2>
+    <form id="plan">
+      <div class="fields two">
+        <label>Teams <small>One per line, in walking order</small><textarea name="teams" required></textarea></label>
+        <label>Judges <small>One per line</small><textarea name="judges" required></textarea></label>
+      </div>
+      <div class="fields"><label>Judges per team <input name="visits" type="number" min="1" value="3" required></label></div>
+      <div class="actions"><button class="main">Plan routes</button><button type="button" id="try-plan">Try an example</button></div>
+    </form>
+    <div id="plan-out" aria-live="polite"></div>
+  </section>
+
+  <section>
+    <h2>2. Rank the teams</h2>
+    <p>Fill in the score sheet from step 1, then choose the file or paste it here. Put “yes” under super_like for a judge's favourites.</p>
+    <form id="rank">
+      <div class="fields">
+        <label>Score sheet <input id="file" type="file" accept=".csv,text/csv"></label>
+        <label>Or paste it <small>Columns: judge, team, score, super_like</small><textarea name="scores" required></textarea></label>
+      </div>
+      <div class="actions"><button class="main">Rank teams</button><button type="button" id="try-rank">Try an example</button></div>
+    </form>
+    <div id="rank-out" aria-live="polite"></div>
+  </section>
+
+  <p class="note">From <a href="https://hackwestern.com">Hack Western</a>. Read the <a href="https://github.com/hackwestern/hackathon-judging">code and guide</a>.</p>
+</main>
+<script type="module">
+  import { buildSchedule, judgeRows, readNames, readScores, resultRows, scheduleRows, scoresheetRows, scoreTeams, skippedNote, toCsv } from "./src/index.js";
+
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, props = {}, ...children) => {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children);
+    return node;
+  };
+  const table = ([head, ...rows]) =>
+    el("div", { className: "scroll", tabIndex: 0 }, el("table", {},
+      el("thead", {}, el("tr", {}, ...head.map((h) => el("th", { scope: "col", textContent: h })))),
+      el("tbody", {}, ...rows.map((r) => el("tr", {}, ...r.map((c) => el("td", { textContent: c })))))));
+  const download = (name, rows) => {
+    const url = URL.createObjectURL(new Blob([toCsv(rows)], { type: "text/csv" }));
+    el("a", { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const button = (text, onclick) => el("button", { type: "button", textContent: text, onclick });
+  const note = (text, className = "note") => el("p", { textContent: text, className });
+  // Spreadsheets paste as tabs; the parser reads commas.
+  const csv = (text) => (text.split("\n", 1)[0].includes("\t") ? toCsv(text.trim().split(/\r?\n/).map((l) => l.split("\t"))) : text);
+
+  const onSubmit = (form, out, run) => {
+    $(form).onsubmit = (event) => {
+      event.preventDefault();
+      try {
+        $(out).replaceChildren(...run(new FormData(event.target)));
+      } catch (error) {
+        $(out).replaceChildren(note(error.message, "note error"));
+      }
+    };
+  };
+
+  onSubmit("plan", "plan-out", (data) => {
+    const plan = buildSchedule(readNames(csv(data.get("teams"))), readNames(csv(data.get("judges"))), { visits: Number(data.get("visits")) });
+    const actions = el("div", { className: "actions note" },
+      button("Download schedule", () => download("schedule.csv", scheduleRows(plan))),
+      button("Download score sheet", () => download("scores.csv", scoresheetRows(plan))));
+    return [note(`${plan[0].rounds.length} rounds. Two judges are never at the same team.`), table(scheduleRows(plan)), actions];
+  });
+
+  onSubmit("rank", "rank-out", (data) => {
+    const { marks, skipped } = readScores(csv(data.get("scores")));
+    const result = scoreTeams(marks);
+    const actions = el("div", { className: "actions note" },
+      button("Download results", () => download("results.csv", resultRows(result))),
+      button("Download judge offsets", () => download("judges.csv", judgeRows(result))));
+    const parts = [note("The top 10% of teams are level at 10, because a few scores can't reliably separate them. Super likes break ties. Look at those projects again before you pick winners."), table(resultRows(result)), actions];
+    if (skipped.length > 0) parts.unshift(note(skippedNote(skipped)));
+    return parts;
+  });
+
+  $("file").onchange = async (event) => {
+    const file = event.target.files[0];
+    if (file) $("rank").scores.value = await file.text();
+  };
+  $("try-plan").onclick = () => {
+    const list = (label, n) => Array.from({ length: n }, (_, i) => `${label} ${i + 1}`).join("\n");
+    $("plan").teams.value = list("Team", 20);
+    $("plan").judges.value = list("Judge", 8);
+    $("plan").requestSubmit();
+  };
+  $("try-rank").onclick = async () => {
+    $("rank").scores.value = await (await fetch("./examples/scores.csv")).text();
+    $("rank").requestSubmit();
+  };
+</script>
+</body>
+</html>
