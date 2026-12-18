@@ -4,6 +4,11 @@ Hackathon judging that runs on time. Know exactly when it will end. Plan which t
 
 This is the scheduling and scoring from [Hack Western](https://hackwestern.com), pulled out of our website so other hackathons can use it.
 
+There are two ways to use it:
+
+- **[Plan and rank in your browser](#use-it-in-your-browser)** with spreadsheets. Nothing to install.
+- **[Run the live app](docs/app.md)**, where judges score on their phones and organizers run timed rounds. It's new and hasn't run a real event yet, so rehearse with it first.
+
 ## Use it in your browser
 
 Open **[hackwestern.github.io/stallion](https://hackwestern.github.io/stallion/)**. There is nothing to install, and names and scores never leave your computer.
@@ -25,7 +30,7 @@ Give your agent this repo and your lists of teams and judges:
 
 ## Use the command line
 
-You need [Node.js](https://nodejs.org) 20 or newer.
+You need [Node.js](https://nodejs.org) 22.13 or newer.
 
 ```sh
 git clone https://github.com/hackwestern/stallion.git

@@ -2,9 +2,14 @@
 
 Stallion plans hackathon judging and ranks the results. If someone asks you to set up judging for their event, follow the steps below. If they ask you to change the code, read "Working on the code".
 
-## Set up judging for an event
+There are two ways to run an event. Ask which one they want:
 
-Needs Node.js 20 or newer. There is nothing to install, no account and no network access. Run every command from the repo root.
+- **Spreadsheets:** plan the routes, judge on paper or in a shared sheet, then rank. Follow the next section.
+- **The live app:** judges score on their phones and organizers run timed rounds. Follow `docs/app.md`. It is new, so tell them to rehearse with it first.
+
+## Set up judging with spreadsheets
+
+Needs Node.js 22.13 or newer. There is nothing to install, no account and no network access. Run every command from the repo root.
 
 1. Ask the organizer for anything you don't have: the team names in walking order, the judge names, and how many judges should see each team (3 unless they say otherwise), when judging starts and how many minutes each round lasts, including time to walk and finish scoring. Don't invent names.
 2. Run `node bin/cli.js init my-event`, then replace the example names in `my-event/teams.csv` and `my-event/judges.csv`. Keep the heading line.
@@ -34,5 +39,6 @@ Scores are real people's results. Never fill in, guess or change a score yoursel
 ## Working on the code
 
 - Plain JavaScript modules with no dependencies and no build step. Keep it that way.
+- `app/` is the live app: `event.js` has every rule, `server.js` decides who may call what, `public/` has the three screens. Put rules in `event.js`, never only in a screen.
 - `src/` has the logic and is shared by the command line (`bin/cli.js`) and the web page (`index.html`), so it can't use Node-only APIs.
 - Run `npm test` before you finish. `test/expected-from-original.csv` holds results from the database function used at Hack Western. Don't regenerate it from this code.

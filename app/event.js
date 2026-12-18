@@ -1,0 +1,471 @@
+import { createHash, randomBytes, randomInt } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { buildSchedule, parseCsv, readNames, scoreTeams, toCsv } from "../src/index.js";
+
+/** A problem the person can fix. The message is shown to them as is. */
+export class Refused extends Error {}
+const refuse = (message) => {
+  throw new Refused(message);
+};
+
+const SCHEMA = `
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
+  CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+  CREATE TABLE IF NOT EXISTS team (
+    id INTEGER PRIMARY KEY, table_no INTEGER NOT NULL UNIQUE, name TEXT NOT NULL UNIQUE,
+    url TEXT, absent INTEGER NOT NULL DEFAULT 0) STRICT;
+  CREATE TABLE IF NOT EXISTS judge (
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, code TEXT NOT NULL UNIQUE,
+    no_show INTEGER NOT NULL DEFAULT 0, submitted_at INTEGER) STRICT;
+  CREATE TABLE IF NOT EXISTS visit (
+    id INTEGER PRIMARY KEY, round INTEGER NOT NULL,
+    judge_id INTEGER NOT NULL REFERENCES judge(id) ON DELETE CASCADE,
+    team_id INTEGER NOT NULL REFERENCES team(id) ON DELETE CASCADE,
+    started_at INTEGER, missing_at INTEGER,
+    UNIQUE (judge_id, team_id), UNIQUE (judge_id, round), UNIQUE (team_id, round)) STRICT;
+  CREATE TABLE IF NOT EXISTS score (
+    visit_id INTEGER PRIMARY KEY REFERENCES visit(id), ratings TEXT NOT NULL,
+    super_like INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', saved_at INTEGER NOT NULL) STRICT;
+  CREATE TABLE IF NOT EXISTS session (
+    token_hash TEXT PRIMARY KEY, judge_id INTEGER REFERENCES judge(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL) STRICT;
+`;
+
+const DEFAULTS = {
+  name: "Our hackathon",
+  visits: 3,
+  roundMinutes: 7,
+  bufferSeconds: 60,
+  criteria: ["Innovation", "Technical difficulty", "Design", "Impact"],
+  phase: "setup", // setup, judging, finished
+  round: 0,
+  clock: "idle", // idle, running, paused, ended
+  endsAt: null,
+  leftMs: null,
+};
+
+const REPORT_AFTER_MS = 60_000;
+const SESSION_MS = 3 * 24 * 60 * 60 * 1000;
+// No 0/O, 1/I/L: codes get read aloud and typed on phones.
+const ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+const newCode = () => Array.from({ length: 8 }, () => ALPHABET[randomInt(ALPHABET.length)]).join("");
+const hash = (token) => createHash("sha256").update(token).digest("hex");
+const mean = (values) => values.reduce((a, b) => a + b, 0) / values.length;
+const whole = (value, min, max, label) => {
+  if (!Number.isInteger(value) || value < min || value > max) refuse(`${label} must be a whole number from ${min} to ${max}.`);
+  return value;
+};
+const text = (value, max, label) => {
+  const clean = typeof value === "string" ? value.trim() : "";
+  if (!clean || clean.length > max) refuse(`${label} must be 1 to ${max} characters.`);
+  return clean;
+};
+
+/** Teams from a Devpost project export, a CSV with a team column, or one name per line. */
+export function readTeams(csv) {
+  const rows = parseCsv(csv);
+  const heads = (rows[0] ?? []).map((h) => h.toLowerCase());
+  const at = (...names) => heads.findIndex((h) => names.includes(h));
+  const name = at("project title", "team", "team name", "project", "name");
+  if (name < 0) return { teams: readNames(csv).map((n) => ({ name: n, url: null })), drafts: 0 };
+  const status = at("project status");
+  const url = at("submission url", "url", "link");
+  let drafts = 0;
+  const teams = [];
+  for (const row of rows.slice(1)) {
+    if (!row[name]) continue;
+    if (status >= 0 && /^draft/i.test(row[status] ?? "")) {
+      drafts++;
+      continue;
+    }
+    const link = url >= 0 && /^https?:\/\//i.test(row[url] ?? "") ? row[url] : null;
+    // Two projects can share a title on Devpost, so number the repeats.
+    let title = row[name].slice(0, 115);
+    for (let n = 2; teams.some((t) => t.name === title); n++) title = `${row[name].slice(0, 110)} (${n})`;
+    teams.push({ name: title, url: link });
+  }
+  return { teams, drafts };
+}
+
+/**
+ * One hackathon's judging, kept in one SQLite file.
+ * @param {string} path file path, or ":memory:"
+ * @param {{ now?: () => number }} [options]
+ */
+export function openEvent(path, { now = Date.now } = {}) {
+  const db = new DatabaseSync(path);
+  db.exec(SCHEMA);
+  const all = (sql, ...args) => db.prepare(sql).all(...args);
+  const get = (sql, ...args) => db.prepare(sql).get(...args);
+  const run = (sql, ...args) => db.prepare(sql).run(...args);
+  const atomic = (fn) => (...args) => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = fn(...args);
+      db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  };
+
+  const settings = () => {
+    const saved = Object.fromEntries(all("SELECT key, value FROM setting").map((r) => [r.key, JSON.parse(r.value)]));
+    const s = { ...DEFAULTS, ...saved };
+    if (s.clock === "running" && now() >= s.endsAt) s.clock = "ended";
+    s.left = s.clock === "running" ? s.endsAt - now() : s.clock === "paused" ? s.leftMs : 0;
+    s.total = get("SELECT coalesce(max(round), 0) AS n FROM visit").n;
+    return s;
+  };
+  const set = (values) => {
+    for (const [key, value] of Object.entries(values)) {
+      run("INSERT INTO setting VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, JSON.stringify(value));
+    }
+  };
+  const inSetup = () => {
+    if (settings().phase !== "setup") refuse("Judging has started, so this can't change now.");
+  };
+  const roundIsOn = (s) => s.clock === "running" || s.clock === "paused";
+  const clearPlan = () => run("DELETE FROM visit");
+  const exists = (table, id) => get(`SELECT * FROM ${table} WHERE id = ?`, id) ?? refuse(`That ${table} doesn't exist.`);
+
+  // ---- Setup ----
+
+  const configure = atomic((input) => {
+    inSetup();
+    const next = {};
+    if ("name" in input) next.name = text(input.name, 80, "The event name");
+    if ("visits" in input) next.visits = whole(input.visits, 1, 10, "Judges per team");
+    if ("roundMinutes" in input) next.roundMinutes = whole(input.roundMinutes, 1, 60, "Minutes per round");
+    if ("bufferSeconds" in input) next.bufferSeconds = whole(input.bufferSeconds, 0, 600, "The buffer");
+    if ("criteria" in input) {
+      if (!Array.isArray(input.criteria) || input.criteria.length < 1 || input.criteria.length > 10) refuse("Use 1 to 10 criteria.");
+      next.criteria = input.criteria.map((c) => text(c, 60, "Each criterion"));
+      if (new Set(next.criteria).size !== next.criteria.length) refuse("Two criteria have the same name.");
+    }
+    if ("visits" in next && next.visits !== settings().visits) clearPlan();
+    set(next);
+  });
+
+  const importTeams = atomic((csv) => {
+    inSetup();
+    const { teams, drafts } = readTeams(csv);
+    if (teams.length === 0) refuse("No teams found in that list.");
+    if (teams.length > 1000) refuse("That's more than 1,000 teams.");
+    clearPlan();
+    run("DELETE FROM team");
+    teams.forEach((t, i) => run("INSERT INTO team (table_no, name, url) VALUES (?, ?, ?)", i + 1, text(t.name, 120, "Each team name"), t.url));
+    return { added: teams.length, drafts };
+  });
+
+  const addJudgeRow = (name) => run("INSERT INTO judge (name, code) VALUES (?, ?)", text(name, 80, "Each judge's name"), newCode());
+
+  const importJudges = atomic((csv) => {
+    inSetup();
+    const names = readNames(csv);
+    if (names.length === 0) refuse("No judges found in that list.");
+    if (names.length > 500) refuse("That's more than 500 judges.");
+    clearPlan();
+    // Judges who stay on the list keep their code, in case it was already sent.
+    const before = new Map(all("SELECT name, code FROM judge").map((j) => [j.name, j.code]));
+    run("DELETE FROM judge");
+    for (const name of names) addJudgeRow(name);
+    for (const [name, code] of before) run("UPDATE judge SET code = ? WHERE name = ?", code, name);
+    return { added: names.length };
+  });
+
+  const plan = atomic(() => {
+    inSetup();
+    const teams = all("SELECT id FROM team WHERE absent = 0 ORDER BY table_no").map((t) => t.id);
+    const judges = all("SELECT id FROM judge WHERE no_show = 0 ORDER BY id").map((j) => j.id);
+    clearPlan();
+    for (const { judge, rounds } of buildSchedule(teams, judges, { visits: settings().visits })) {
+      rounds.forEach((team, r) => team !== null && run("INSERT INTO visit (round, judge_id, team_id) VALUES (?, ?, ?)", r + 1, judge, team));
+    }
+  });
+
+  // ---- People arriving late, or not at all ----
+
+  const unique = (fn, message) => {
+    try {
+      return fn();
+    } catch (error) {
+      if (/UNIQUE/.test(error.message)) refuse(message);
+      throw error;
+    }
+  };
+  const addTeam = atomic((name) => {
+    if (settings().phase === "finished") refuse("Judging is finished.");
+    if (settings().phase === "setup") clearPlan();
+    const table = get("SELECT coalesce(max(table_no), 0) + 1 AS n FROM team").n;
+    unique(() => run("INSERT INTO team (table_no, name) VALUES (?, ?)", table, text(name, 120, "The team name")), "That team is already here.");
+  });
+  const addJudge = atomic((name) => {
+    if (settings().phase === "finished") refuse("Judging is finished.");
+    if (settings().phase === "setup") clearPlan();
+    unique(() => addJudgeRow(name), "That judge is already here.");
+  });
+  const setAbsent = atomic((id, absent) => {
+    exists("team", id);
+    if (settings().phase === "setup") clearPlan();
+    run("UPDATE team SET absent = ? WHERE id = ?", absent ? 1 : 0, id);
+  });
+  const setNoShow = atomic((id, noShow) => {
+    exists("judge", id);
+    if (settings().phase === "setup") clearPlan();
+    run("UPDATE judge SET no_show = ? WHERE id = ?", noShow ? 1 : 0, id);
+  });
+  const resetCode = atomic((id) => {
+    exists("judge", id);
+    run("UPDATE judge SET code = ? WHERE id = ?", newCode(), id);
+    run("DELETE FROM session WHERE judge_id = ?", id);
+  });
+
+  // ---- The clock ----
+
+  const startRound = atomic(() => {
+    const s = settings();
+    if (s.phase === "finished") refuse("Judging is finished.");
+    if (s.total === 0) refuse("Plan the routes first.");
+    if (roundIsOn(s)) refuse("A round is already on.");
+    if (s.round >= s.total) refuse("That was the last round.");
+    set({ phase: "judging", round: s.round + 1, clock: "running", endsAt: now() + s.roundMinutes * 60_000, leftMs: null });
+  });
+  const pause = atomic(() => {
+    const s = settings();
+    if (s.clock !== "running") refuse("No round is running.");
+    set({ clock: "paused", leftMs: s.left, endsAt: null });
+  });
+  const resume = atomic(() => {
+    const s = settings();
+    if (s.clock !== "paused") refuse("The round isn't paused.");
+    set({ clock: "running", endsAt: now() + s.leftMs, leftMs: null });
+  });
+  const addMinute = atomic(() => {
+    const s = settings();
+    if (s.clock === "paused") set({ leftMs: s.leftMs + 60_000 });
+    else if (s.clock === "running") set({ endsAt: s.endsAt + 60_000 });
+    else refuse("No round is on.");
+  });
+  const endRound = atomic(() => {
+    if (!roundIsOn(settings())) refuse("No round is on.");
+    set({ clock: "ended", endsAt: null, leftMs: null });
+  });
+
+  /** Visits as plain rows, with everything the screens need. */
+  const visits = () =>
+    all(`SELECT v.id, v.round, v.judge_id AS judgeId, v.team_id AS teamId, v.started_at AS startedAt, v.missing_at AS missingAt,
+                t.name AS team, t.table_no AS tableNo, t.url, t.absent, j.name AS judge, j.no_show AS noShow,
+                s.ratings, s.super_like AS superLike, s.note
+         FROM visit v JOIN team t ON t.id = v.team_id JOIN judge j ON j.id = v.judge_id LEFT JOIN score s ON s.visit_id = v.id
+         ORDER BY v.round, t.table_no`).map((v) => ({ ...v, ratings: v.ratings && JSON.parse(v.ratings) }));
+
+  /**
+   * After the last round, send other judges to the teams that were missed.
+   * A visit counts if it is scored, or if its judge did see the team and can
+   * still score it. Everything else is planned again in extra rounds.
+   */
+  const catchUp = atomic(() => {
+    const s = settings();
+    if (s.phase !== "judging" || roundIsOn(s)) refuse("Catch-up rounds come after a round has ended.");
+    const upcoming = visits().filter((v) => v.round > s.round && !v.ratings);
+    if (upcoming.some((v) => !v.absent && !v.noShow) && !s.catchingUp) refuse("Finish the planned rounds first.");
+    const missedBy = new Set(); // "judge:team", so a missed team goes to someone else if anyone is free
+    for (const v of visits()) {
+      const seen = v.ratings || (v.startedAt && !v.missingAt && !v.noShow);
+      if (seen) continue;
+      if (v.round <= s.round) missedBy.add(`${v.judgeId}:${v.teamId}`);
+      run("DELETE FROM visit WHERE id = ?", v.id);
+    }
+    const seenBy = new Map(all("SELECT id FROM team WHERE absent = 0 ORDER BY table_no").map((t) => [t.id, new Set()]));
+    for (const v of visits()) seenBy.get(v.teamId)?.add(v.judgeId);
+    const load = new Map(all("SELECT id FROM judge WHERE no_show = 0 AND submitted_at IS NULL ORDER BY id").map((j) => [j.id, 0]));
+    const missing = () => [...seenBy].filter(([, judges]) => judges.size < s.visits).sort((a, b) => a[1].size - b[1].size);
+    let added = 0;
+    for (let round = s.round + 1; missing().length > 0; round++) {
+      const free = new Set(load.keys());
+      let placed = 0;
+      for (const [team, judges] of missing()) {
+        const cost = (j) => (missedBy.has(`${j}:${team}`) ? 1000 : 0) + load.get(j);
+        const judge = [...free].filter((j) => !judges.has(j)).sort((a, b) => cost(a) - cost(b))[0];
+        if (judge === undefined) continue;
+        run("INSERT INTO visit (round, judge_id, team_id) VALUES (?, ?, ?)", round, judge, team);
+        judges.add(judge);
+        free.delete(judge);
+        load.set(judge, load.get(judge) + 1);
+        placed++;
+      }
+      if (placed === 0) break;
+      added += placed;
+    }
+    set({ catchingUp: true });
+    return { added, unfilled: missing().length };
+  });
+
+  const finish = atomic(() => {
+    const s = settings();
+    if (s.phase !== "judging" || roundIsOn(s)) refuse("End the round first.");
+    set({ phase: "finished" });
+  });
+  const reopen = atomic(() => {
+    if (settings().phase !== "finished") refuse("Judging isn't finished.");
+    set({ phase: "judging" });
+  });
+
+  // ---- Judges ----
+
+  /** A judge's own visit that they may work on now, or a refusal. */
+  const openVisit = (judgeId, visitId) => {
+    const s = settings();
+    const visit = get("SELECT * FROM visit WHERE id = ? AND judge_id = ?", visitId, judgeId) ?? refuse("That isn't one of your teams.");
+    const judge = exists("judge", judgeId);
+    if (s.phase !== "judging") refuse("Judging isn't open.");
+    if (visit.round > s.round) refuse("That round hasn't started yet.");
+    if (judge.no_show) refuse("You're marked as not here. Talk to an organizer.");
+    if (judge.submitted_at) refuse("You've already submitted your scores.");
+    return { s, visit };
+  };
+  const startVisit = atomic((judgeId, visitId) => {
+    const { visit } = openVisit(judgeId, visitId);
+    run("UPDATE visit SET started_at = coalesce(started_at, ?), missing_at = NULL WHERE id = ?", now(), visit.id);
+  });
+  const saveScore = atomic((judgeId, visitId, { ratings, superLike, note }) => {
+    const { s, visit } = openVisit(judgeId, visitId);
+    const valid = (r) => typeof r === "number" && r >= 1 && r <= 10 && Number.isInteger(r * 2);
+    if (!Array.isArray(ratings) || ratings.length !== s.criteria.length || !ratings.every(valid)) {
+      refuse("Give every criterion a score from 1 to 10.");
+    }
+    if (note !== undefined && (typeof note !== "string" || note.length > 2000)) refuse("Keep the note under 2,000 characters.");
+    run("UPDATE visit SET started_at = coalesce(started_at, ?), missing_at = NULL WHERE id = ?", now(), visit.id);
+    run(`INSERT INTO score VALUES (?, ?, ?, ?, ?) ON CONFLICT (visit_id) DO UPDATE SET
+           ratings = excluded.ratings, super_like = excluded.super_like, note = excluded.note, saved_at = excluded.saved_at`,
+      visit.id, JSON.stringify(ratings), superLike === true ? 1 : 0, note ?? "", now());
+  });
+  const submitScores = atomic((judgeId) => {
+    const s = settings();
+    if (s.phase !== "judging" || s.round < s.total || roundIsOn(s)) refuse("You can submit after the last round.");
+    const left = visits().filter((v) => v.judgeId === judgeId && v.startedAt && !v.absent && !v.ratings).length;
+    if (left > 0) refuse(`You still have ${left} ${left === 1 ? "team" : "teams"} to score.`);
+    run("UPDATE judge SET submitted_at = ? WHERE id = ?", now(), judgeId);
+  });
+  const unlockJudge = atomic((id) => {
+    exists("judge", id);
+    run("UPDATE judge SET submitted_at = NULL WHERE id = ?", id);
+  });
+
+  /** A team says nobody came. This only flags it for the organizers. */
+  const reportMissing = atomic((teamId) => {
+    const s = settings();
+    if (!roundIsOn(s)) refuse("There's no round on right now.");
+    const visit = get("SELECT * FROM visit WHERE team_id = ? AND round = ?", teamId, s.round) ?? refuse("No judge is due at your table this round.");
+    if (visit.started_at) refuse("Your judge has already started.");
+    if (s.roundMinutes * 60_000 - s.left < REPORT_AFTER_MS) refuse("Give your judge a minute to get there.");
+    run("UPDATE visit SET missing_at = coalesce(missing_at, ?) WHERE id = ?", now(), visit.id);
+  });
+
+  // ---- What each person can see ----
+
+  const clockView = (s) => ({ event: s.name, phase: s.phase, round: s.round, total: s.total, clock: s.clock, leftMs: s.left, buffer: s.clock === "running" && s.left <= s.bufferSeconds * 1000 });
+
+  const judgeView = (judgeId) => {
+    const s = settings();
+    const judge = exists("judge", judgeId);
+    return {
+      ...clockView(s),
+      criteria: s.criteria,
+      judge: { id: judge.id, name: judge.name, submitted: judge.submitted_at !== null, noShow: judge.no_show === 1 },
+      visits: visits().filter((v) => v.judgeId === judgeId).map((v) => ({
+        id: v.id, round: v.round, team: v.team, tableNo: v.tableNo, url: v.url, absent: v.absent === 1, started: v.startedAt !== null,
+        score: v.ratings && { ratings: v.ratings, superLike: v.superLike === 1, note: v.note },
+      })),
+    };
+  };
+
+  /** Safe for anyone: no scores, no judge names. */
+  const boardView = () => {
+    const s = settings();
+    const list = visits();
+    return {
+      ...clockView(s),
+      canReport: roundIsOn(s) && s.roundMinutes * 60_000 - s.left >= REPORT_AFTER_MS,
+      teams: all("SELECT id, name, table_no AS tableNo FROM team WHERE absent = 0 ORDER BY table_no").map((t) => {
+        const mine = list.filter((v) => v.teamId === t.id && !v.noShow);
+        const current = mine.find((v) => v.round === s.round && roundIsOn(s));
+        const next = mine.find((v) => v.round > s.round);
+        return {
+          ...t,
+          now: !current ? "none" : current.ratings ? "done" : current.startedAt ? "here" : current.missingAt ? "reported" : "due",
+          nextRound: next?.round ?? null,
+        };
+      }),
+    };
+  };
+
+  const results = () => {
+    const marks = visits().filter((v) => v.ratings && !v.absent)
+      .map((v) => ({ judge: v.judge, team: v.team, score: mean(v.ratings), superLike: v.superLike === 1 }));
+    try {
+      return { ...scoreTeams(marks), warning: null };
+    } catch (error) {
+      return { teams: [], judges: [], warning: error.message };
+    }
+  };
+
+  const adminView = () => {
+    const s = settings();
+    const list = visits();
+    return {
+      ...clockView(s),
+      settings: { name: s.name, visits: s.visits, roundMinutes: s.roundMinutes, bufferSeconds: s.bufferSeconds, criteria: s.criteria },
+      teams: all("SELECT id, name, table_no AS tableNo, absent FROM team ORDER BY table_no").map((t) => ({
+        ...t, absent: t.absent === 1, scored: list.filter((v) => v.teamId === t.id && v.ratings).length,
+      })),
+      judges: all("SELECT id, name, code, no_show, submitted_at FROM judge ORDER BY id").map((j) => ({
+        id: j.id, name: j.name, code: j.code, noShow: j.no_show === 1, submitted: j.submitted_at !== null,
+      })),
+      visits: list.map((v) => ({
+        id: v.id, round: v.round, judgeId: v.judgeId, team: v.team, tableNo: v.tableNo,
+        status: v.ratings ? "scored" : v.absent ? "absent" : v.missingAt ? "missing" : v.startedAt ? "judging" : v.round < s.round || (v.round === s.round && s.clock === "ended") ? "missed" : "todo",
+      })),
+    };
+  };
+
+  const scoresCsv = () => {
+    const { criteria } = settings();
+    return toCsv([
+      ["round", "judge", "team", "score", "super_like", ...criteria, "note"],
+      ...visits().filter((v) => v.ratings).map((v) => [v.round, v.judge, v.team, mean(v.ratings), v.superLike ? "yes" : "", ...v.ratings, v.note]),
+    ]);
+  };
+
+  // ---- Logging in ----
+
+  const login = (judgeId) => {
+    const token = randomBytes(32).toString("base64url");
+    run("DELETE FROM session WHERE expires_at < ?", now());
+    run("INSERT INTO session VALUES (?, ?, ?)", hash(token), judgeId, now() + SESSION_MS);
+    return token;
+  };
+  const loginJudge = (code) => {
+    const clean = String(code ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const judge = get("SELECT id FROM judge WHERE code = ?", clean);
+    return judge ? login(judge.id) : null;
+  };
+  /** Who a session token belongs to: { judgeId: null } is an organizer. */
+  const whoIs = (token) => {
+    const row = token && get("SELECT judge_id FROM session WHERE token_hash = ? AND expires_at > ?", hash(token), now());
+    return row ? { judgeId: row.judge_id } : null;
+  };
+  const logout = (token) => token && run("DELETE FROM session WHERE token_hash = ?", hash(token));
+
+  return {
+    configure, importTeams, importJudges, plan, addTeam, addJudge, setAbsent, setNoShow, resetCode, unlockJudge,
+    startRound, pause, resume, addMinute, endRound, catchUp, finish, reopen,
+    startVisit, saveScore, submitScores, reportMissing,
+    judgeView, boardView, adminView, results, scoresCsv,
+    loginOrganizer: () => login(null), loginJudge, whoIs, logout,
+    close: () => db.close(),
+  };
+}

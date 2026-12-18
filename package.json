@@ -9,15 +9,17 @@
   },
   "exports": "./src/index.js",
   "files": [
+    "app",
     "bin",
     "src",
     "examples"
   ],
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "start": "node app/server.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.13"
   },
   "repository": {
     "type": "git",
