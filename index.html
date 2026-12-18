@@ -20,12 +20,14 @@
   label small { font-weight: 400; color: #4f6275; }
   textarea, input { width: 100%; padding: 0.6rem 0.75rem; font: inherit; font-weight: 400; color: inherit; background: #fff; border: 1px solid #b9cbdd; border-radius: 0.5rem; }
   textarea { height: 11rem; resize: vertical; }
-  input[type="number"] { width: 6rem; }
+  .three { grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); max-width: 34rem; }
+  .three input { height: 2.75rem; }
   .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
   button { min-height: 2.75rem; padding: 0 1rem; font: inherit; font-weight: 600; color: #0a2a4a; background: #fff; border: 1px solid #b9cbdd; border-radius: 0.5rem; cursor: pointer; }
   button.main { color: #fff; background: #0a69c7; border-color: #0a69c7; }
   :focus-visible { outline: 3px solid #8fc1f0; outline-offset: 1px; }
   .note { margin-top: 1rem; }
+  .done { margin-top: 1rem; font-size: 1.25rem; font-weight: 700; color: #0a2a4a; }
   .error { color: #a32020; }
   .scroll { margin-top: 1rem; max-height: 28rem; overflow: auto; border: 1px solid #dbe5ef; border-radius: 0.5rem; }
   table { width: 100%; border-collapse: collapse; font-size: 0.875rem; white-space: nowrap; }
@@ -37,7 +39,7 @@
 <body>
 <main>
   <h1>Hackathon judging</h1>
-  <p>Plan who each judge visits, then rank the teams fairly. Everything runs in your browser, so names and scores never leave this page.</p>
+  <p>Know when judging will end, plan who each judge visits, then rank the teams fairly. Everything runs in your browser, so names and scores never leave this page.</p>
 
   <section>
     <h2>1. Plan the routes</h2>
@@ -46,7 +48,11 @@
         <label>Teams <small>One per line, in walking order</small><textarea name="teams" required></textarea></label>
         <label>Judges <small>One per line</small><textarea name="judges" required></textarea></label>
       </div>
-      <div class="fields"><label>Judges per team <input name="visits" type="number" min="1" value="3" required></label></div>
+      <div class="fields three">
+        <label>Judges per team <input name="visits" type="number" min="1" value="3" required></label>
+        <label>Start time <input name="start" type="time" value="10:00" required></label>
+        <label>Minutes per round <input name="minutes" type="number" min="1" value="7" required></label>
+      </div>
       <div class="actions"><button class="main">Plan routes</button><button type="button" id="try-plan">Try an example</button></div>
     </form>
     <div id="plan-out" aria-live="polite"></div>
@@ -68,7 +74,7 @@
   <p class="note">From <a href="https://hackwestern.com">Hack Western</a>. Read the <a href="https://github.com/hackwestern/hackathon-judging">code and guide</a>.</p>
 </main>
 <script type="module">
-  import { buildSchedule, judgeRows, readNames, readScores, resultRows, scheduleRows, scoresheetRows, scoreTeams, skippedNote, toCsv } from "./src/index.js";
+  import { buildSchedule, judgeRows, readNames, readScores, resultRows, roundTimes, scheduleRows, scoresheetRows, scoreTeams, skippedNote, toCsv } from "./src/index.js";
 
   const $ = (id) => document.getElementById(id);
   const el = (tag, props = {}, ...children) => {
@@ -103,10 +109,13 @@
 
   onSubmit("plan", "plan-out", (data) => {
     const plan = buildSchedule(readNames(csv(data.get("teams"))), readNames(csv(data.get("judges"))), { visits: Number(data.get("visits")) });
+    const rounds = plan[0].rounds.length;
+    const times = roundTimes(rounds, data.get("start"), Number(data.get("minutes")));
+    const rows = scheduleRows(plan, times.starts);
     const actions = el("div", { className: "actions note" },
-      button("Download schedule", () => download("schedule.csv", scheduleRows(plan))),
+      button("Download schedule", () => download("schedule.csv", rows)),
       button("Download score sheet", () => download("scores.csv", scoresheetRows(plan))));
-    return [note(`${plan[0].rounds.length} rounds. Two judges are never at the same team.`), table(scheduleRows(plan)), actions];
+    return [el("p", { textContent: `Done by ${times.end}`, className: "done" }), note(`${rounds} rounds. Two judges are never at the same team.`, ""), table(rows), actions];
   });
 
   onSubmit("rank", "rank-out", (data) => {

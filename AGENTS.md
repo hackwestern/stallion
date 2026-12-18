@@ -6,11 +6,11 @@ This repo plans hackathon judging and ranks the results. If someone asks you to 
 
 Needs Node.js 20 or newer. There is nothing to install, no account and no network access. Run every command from the repo root.
 
-1. Ask the organizer for anything you don't have: the team names in walking order, the judge names, and how many judges should see each team (3 unless they say otherwise). Don't invent names.
+1. Ask the organizer for anything you don't have: the team names in walking order, the judge names, and how many judges should see each team (3 unless they say otherwise), when judging starts and how many minutes each round lasts, including time to walk and finish scoring. Don't invent names.
 2. Run `node bin/cli.js init my-event`, then replace the example names in `my-event/teams.csv` and `my-event/judges.csv`. Keep the heading line.
 3. Plan the routes:
-   `node bin/cli.js schedule --teams my-event/teams.csv --judges my-event/judges.csv --scoresheet my-event/scores.csv > my-event/schedule.csv`
-4. Tell the organizer how many rounds there are (the number of Round columns), and give them `schedule.csv` and `scores.csv`. Both open in Google Sheets or Excel.
+   `node bin/cli.js schedule --teams my-event/teams.csv --judges my-event/judges.csv --start 10:00 --minutes 7 --scoresheet my-event/scores.csv > my-event/schedule.csv`
+4. Tell the organizer how many rounds there are and the finish time, both printed to stderr, and give them `schedule.csv` and `scores.csv`. Both open in Google Sheets or Excel.
 5. After judging, get the filled-in score sheet back as a CSV and run:
    `node bin/cli.js score my-event/scores.csv > my-event/results.csv`
 6. Report the ranking, any skipped visits printed to stderr, and that teams with a Final of 10 are level on purpose. The organizers should look at those projects again before they pick winners.

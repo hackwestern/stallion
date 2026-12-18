@@ -55,3 +55,14 @@ test("mistakes exit with 1 and say what to fix, with nothing on stdout", () => {
     assert.match(stderr, message);
   }
 });
+
+test("start time and minutes give round times and a finish time", () => {
+  const schedule = (...args) => run("schedule", ...args);
+  const { status, stdout, stderr } = schedule("--teams", "89", "--judges", "34", "--start", "10:00", "--minutes", "7");
+  assert.equal(status, 0);
+  assert.match(stderr, /8 rounds, done by 10:56/);
+  assert.match(stdout, /^Judge,Round 1 \(10:00\),Round 2 \(10:07\)/);
+  assert.match(schedule("--teams", "10", "--judges", "5", "--start", "23:50", "--minutes", "5").stderr, /done by 00:20/);
+  assert.equal(schedule("--teams", "10", "--judges", "5", "--start", "25:00", "--minutes", "5").status, 1);
+  assert.equal(schedule("--teams", "10", "--judges", "5", "--start", "10:00").status, 1);
+});

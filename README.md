@@ -1,6 +1,6 @@
 # Hackathon judging
 
-Plan which team each judge visits, then correct the scores for strict and generous judges. There is no server, database or account to set up.
+Know exactly when judging will end. Plan which team each judge visits, then correct the scores for strict and generous judges. There is no server, database or account to set up.
 
 This is the scheduling and scoring from [Hack Western](https://hackwestern.com), pulled out of our website so other hackathons can use it.
 
@@ -8,7 +8,7 @@ This is the scheduling and scoring from [Hack Western](https://hackwestern.com),
 
 Open **[hackwestern.github.io/hackathon-judging](https://hackwestern.github.io/hackathon-judging/)**. There is nothing to install, and names and scores never leave your computer.
 
-1. Paste your teams and judges, one per line, and choose **Plan routes**.
+1. Paste your teams and judges, one per line, set the start time and minutes per round, and choose **Plan routes**. It tells you when judging will finish.
 2. Download the schedule and the score sheet. Both open in Google Sheets or Excel.
 3. Fill in the score sheet during judging.
 4. Load the filled-in sheet into step 2 of the page and choose **Rank teams**.
@@ -45,12 +45,13 @@ Fill in `my-event/scores.csv` during judging, then run:
 node bin/cli.js score my-event/scores.csv > my-event/results.csv
 ```
 
-Add `--json` to either command for JSON, or run `node bin/cli.js --help` for every option.
+Add `--start 10:00 --minutes 7` to the schedule to get round times and the finish time. Add `--json` to either command for JSON, or run `node bin/cli.js --help` for every option.
 
 ## What you get
 
 **The schedule**
 
+- It uses the fewest rounds possible, so you know the finish time before you start.
 - Every team gets three different judges, or another number you choose.
 - Two judges are never at the same team in the same round.
 - Each judge's next stop is the next team on your list. The only long walk is from the last team back to the first.

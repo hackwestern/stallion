@@ -3,17 +3,19 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import {
-  buildSchedule, judgeRows, readNames, readScores, resultRows, scheduleRows, scoresheetRows, scoreTeams, skippedNote, toCsv,
+  buildSchedule, judgeRows, readNames, readScores, resultRows, roundTimes, scheduleRows, scoresheetRows, scoreTeams, skippedNote, toCsv,
 } from "../src/index.js";
 
 const HELP = `Usage:
   node bin/cli.js init <folder>
   node bin/cli.js schedule --teams <file or count> --judges <file or count>
-                           [--visits 3] [--scoresheet <new file>] [--json]
+                           [--visits 3] [--start 10:00 --minutes 7]
+                           [--scoresheet <new file>] [--json]
   node bin/cli.js score <scores.csv> [--top 0.1] [--judges] [--json]
 
 init      Creates a folder with example teams.csv and judges.csv to edit.
 schedule  Prints each judge's route by round. List teams in walking order.
+          --start and --minutes (per round) add times and the finish time.
           --scoresheet also writes a CSV with one row per visit to fill in.
 score     Prints the ranking from a filled-in score sheet.
           --judges prints how strict or generous each judge was instead.
@@ -68,14 +70,19 @@ Next:
       args,
       options: {
         teams: option.string, judges: option.string, scoresheet: option.string,
+        start: option.string, minutes: option.string,
         visits: { type: "string", default: "3" }, json: option.flag,
       },
     });
     const plan = buildSchedule(names(values.teams, "Team"), names(values.judges, "Judge"), {
       visits: number(values.visits, "visits"),
     });
+    if ((values.start === undefined) !== (values.minutes === undefined)) throw new Error("Use --start and --minutes together.");
+    const count = plan[0].rounds.length;
+    const times = values.start && roundTimes(count, values.start, number(values.minutes, "minutes"));
     if (values.scoresheet) create(values.scoresheet, toCsv(scoresheetRows(plan)));
-    print(values.json, plan, scheduleRows(plan));
+    console.error(`${count} rounds${times ? `, done by ${times.end}` : ""}.`);
+    print(values.json, plan, scheduleRows(plan, times?.starts));
   },
 
   score(args) {
