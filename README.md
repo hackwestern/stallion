@@ -69,14 +69,27 @@ Each judge is compared with the other judges who scored the same teams. A judge 
 - It doesn't handle no-shows during the event. If a judge or team drops out, move those visits by hand or leave the scores blank. The scoring copes with missing visits as long as shared teams still link all the judges.
 - If all three of a team's judges are strict and share few other teams, the correction is weaker.
 
-## Use it from code
+## Use it in your own app
+
+If your hackathon already has a website or judging app, add the scheduling and scoring to it:
+
+```sh
+npm install github:hackwestern/hackathon-judging
+```
 
 ```js
-import { buildSchedule, scoreTeams } from "./src/index.js";
+import { buildSchedule, scoreTeams } from "hackathon-judging";
 
-buildSchedule(["Team 1", "Team 2", "Team 3"], ["Ana", "Ben", "Cy"]);
-scoreTeams([{ judge: "Ana", team: "Team 1", score: 8, superLike: true }]);
+const schedule = buildSchedule(teams, judges, { visits: 3 });
+// [{ judge, rounds: [team, team, null] }], where null is a free round
+
+const { teams: ranking, judges: offsets } = scoreTeams([
+  { judge: "Ana", team: "Team 1", score: 8, superLike: true },
+  // one entry per visit
+]);
 ```
+
+It has no dependencies and runs in Node.js or the browser. You bring the screens judges use and the place scores are stored. If you want a complete judging app to host yourself, look at [Gavel](https://github.com/anishathalye/gavel) or [Jury](https://github.com/hackutd/jury), which rank projects by comparing them.
 
 Run the tests with `npm test`. One of them checks the results against the database function we used at the event.
 
