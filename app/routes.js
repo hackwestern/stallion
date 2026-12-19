@@ -5,9 +5,15 @@ const id = (value) => {
   if (!Number.isSafeInteger(value)) throw new Refused("That id isn't valid.");
   return value;
 };
+/** Results as rows. Anything that couldn't be ranked is listed, never left out. */
+const ranking = (result) => [
+  ...resultRows(result),
+  ...(result.warning ? [["", `Can't rank: ${result.warning}`]] : []),
+  ...result.unscored.map((team) => ["No scores", team]),
+];
 const prizesCsv = (prizes) => toCsv([
   ["Prize", ...resultRows({ teams: [] })[0]],
-  ...prizes.flatMap((p) => resultRows(p).slice(1).map((row) => [p.prize, ...row])),
+  ...prizes.flatMap((p) => ranking(p).slice(1).map((row) => [p.prize, ...row])),
 ]);
 
 /**
@@ -26,11 +32,16 @@ export function routes(event) {
     "POST /api/judge/score": ({ judgeId, body }) => event.saveScore(judgeId, id(body.visit), body),
     "POST /api/judge/submit": ({ judgeId }) => event.submitScores(judgeId),
   };
+  /** Clock buttons say which round they were shown for. */
+  const inRound = (run) => ({ body }) => {
+    event.expectRound(body.round);
+    return run(body);
+  };
   const csv = (name, text) => ({ csv: name, text });
   const organizer = {
     "GET /api/organizer": () => event.adminView(),
     "GET /api/organizer/results": () => event.results(),
-    "GET /api/organizer/results.csv": () => csv("results.csv", toCsv(resultRows(event.results()))),
+    "GET /api/organizer/results.csv": () => csv("results.csv", toCsv(ranking(event.results()))),
     "GET /api/organizer/prizes.csv": () => csv("prizes.csv", prizesCsv(event.results().prizes)),
     "GET /api/organizer/judges.csv": () => csv("judge-offsets.csv", toCsv(judgeRows(event.results()))),
     "GET /api/organizer/scores.csv": () => csv("scores.csv", event.scoresCsv()),
@@ -44,15 +55,16 @@ export function routes(event) {
     "POST /api/organizer/joining": ({ body }) => event.setJoining(body.on === true),
     "POST /api/organizer/absent": ({ body }) => event.setAbsent(id(body.id), body.value === true),
     "POST /api/organizer/no-show": ({ body }) => event.setNoShow(id(body.id), body.value === true),
+    "POST /api/organizer/remove": ({ body }) => event.setRemoved(id(body.id), body.value === true),
     "POST /api/organizer/new-code": ({ body }) => event.resetCode(id(body.id)),
     "POST /api/organizer/unlock": ({ body }) => event.unlockJudge(id(body.id)),
-    "POST /api/organizer/start": () => event.startRound(),
-    "POST /api/organizer/pause": () => event.pause(),
-    "POST /api/organizer/resume": () => event.resume(),
-    "POST /api/organizer/add-minute": () => event.addMinute(),
-    "POST /api/organizer/end": () => event.endRound(),
-    "POST /api/organizer/catch-up": () => event.catchUp(),
-    "POST /api/organizer/finish": () => event.finish(),
+    "POST /api/organizer/start": inRound(() => event.startRound()),
+    "POST /api/organizer/pause": inRound(() => event.pause()),
+    "POST /api/organizer/resume": inRound(() => event.resume()),
+    "POST /api/organizer/add-minute": inRound(() => event.addMinute()),
+    "POST /api/organizer/end": inRound(() => event.endRound()),
+    "POST /api/organizer/catch-up": inRound(() => event.catchUp()),
+    "POST /api/organizer/finish": inRound((body) => event.finish(body.anyway === true)),
     "POST /api/organizer/reopen": () => event.reopen(),
   };
   return { anyone, judge, organizer };

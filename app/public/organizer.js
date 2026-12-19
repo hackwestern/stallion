@@ -120,7 +120,7 @@ function planCard() {
       const button = action(state.total === 0 ? "Plan routes" : "Plan again", call("plan"), state.total === 0 ? "main" : "");
       button.disabled = !ready;
       return button;
-    })(), state.total > 0 && action("Start round 1", async () => confirm("Start judging? Teams, judges and settings lock once round 1 starts.") && call("start")(), "main")));
+    })(), state.total > 0 && action("Start round 1", async () => confirm("Start judging? Teams, judges and settings lock once round 1 starts.") && call("start", { round: 0 })(), "main")));
 }
 
 // ---- During judging ----
@@ -136,24 +136,33 @@ function controlCard() {
   const done = here.filter((v) => v.status === "scored").length;
   const open = state.visits.filter((v) => v.status === "missed" || v.status === "missing").length;
   const last = state.round >= state.total;
+  const round = { round: state.round };
+  const names = (list) => `${list.slice(0, 6).join(", ")}${list.length > 6 ? ` and ${list.length - 6} more` : ""}`;
+  const owed = last && !on ? state.owed : [];
+  const short = last && !on ? state.short : [];
   const buttons = state.phase === "finished" ? [action("Reopen judging", call("reopen"))] : [
-    !on && !last && action(`Start round ${state.round + 1}`, call("start"), "main"),
-    state.clock === "running" && action("Pause", call("pause")),
-    state.clock === "paused" && action("Resume", call("resume"), "main"),
-    on && action("Add 1 minute", call("add-minute")),
-    on && action("End round", async () => confirm("End this round for everyone?") && call("end")()),
+    !on && !last && action(`Start round ${state.round + 1}`, call("start", round), "main"),
+    state.clock === "running" && action("Pause", call("pause", round)),
+    state.clock === "paused" && action("Resume", call("resume", round), "main"),
+    on && action("Add 1 minute", call("add-minute", round)),
+    on && action("End round", async () => confirm("End this round for everyone?") && call("end", round)()),
     !on && last && action("Plan catch-up rounds", async () => {
-      const { added, unfilled } = await call("catch-up")();
-      toast(added ? `Added ${plural(added, "visit")}.${unfilled ? ` ${plural(unfilled, "team")} will still be short.` : ""}` : unfilled ? "No free judge is left for those teams." : "Every team has enough judges.");
-    }, open ? "main" : ""),
-    !on && last && action("Finish judging", async () => confirm("Finish judging? Judges won't be able to change scores.") && call("finish")(), open ? "" : "main"),
+      const { added, waiting, unfilled } = await call("catch-up", round)();
+      toast(added ? `Added ${plural(added, "visit")}.${unfilled ? ` ${plural(unfilled, "team")} will still be short.` : ""}` : unfilled ? "No free judge is left for those teams." : waiting ? "Every team was visited. Some scores still have to be saved." : "Every team has enough scores.");
+    }, short.length > owed.length ? "main" : ""),
+    !on && last && action("Finish judging", async () => {
+      const missing = short.length > 0 ? `${plural(short.length, "team doesn't", "teams don't")} have enough scores: ${names(short.map((t) => t.team))}.\n\nFinish anyway?` : "Finish judging?";
+      if (confirm(`${missing} Judges won't be able to change scores.`)) await call("finish", { ...round, anyway: short.length > 0 })();
+    }, short.length > 0 ? "" : "main"),
   ];
   return el("section", { class: "card stack" },
     el("div", { class: "row between" },
       el("div", {}, el("h2", { text: roundText(state) }), state.phase === "judging" && (on || !last) && el("p", { class: "soft", text: `Done by ${finishTime()} if you keep this pace` })),
       on && countdown(state)),
     state.phase === "judging" && el("p", { text: `${done} of ${here.length} teams scored this round` }),
-    open > 0 && el("p", { class: "alert", text: `${plural(open, "visit")} missed so far. Catch-up rounds after the last round will cover ${open === 1 ? "it" : "them"}.` }),
+    owed.length > 0 && el("p", { class: "alert", text: `Waiting for scores: ${names(owed.map((o) => `${o.judge} for ${o.team}`))}. Ask them to save. If they've left, mark them "Not here", then plan catch-up rounds.` }),
+    short.length > owed.length && el("p", { class: "alert", text: `Too few scores: ${names(short.map((t) => `${t.team} has ${t.has} of ${t.need}${t.prize ? ` for ${t.prize}` : ""}`))}.` }),
+    !last && open > 0 && el("p", { class: "alert", text: `${plural(open, "visit")} missed so far. Catch-up rounds after the last round will cover ${open === 1 ? "it" : "them"}.` }),
     el("div", { class: "row" }, buttons));
 }
 
@@ -189,15 +198,16 @@ function peopleCards() {
   };
   return el("div", { class: "two" },
     card("Judges", joinCard(), el("p", { class: "soft small", text: "Send each judge their link. It signs them in." }), state.judges.length > 0 && table(["Name", ...(hasPrizes ? ["Judges"] : []), "Code", "", ""], state.judges.map((j) => [
-      el("span", { text: j.name }), ...(hasPrizes ? [prizePicker(j)] : []), el("code", { text: j.code }),
+      el("span", { class: j.removed ? "gone" : "", text: j.name }), ...(hasPrizes ? [prizePicker(j)] : []), el("code", { text: j.code }),
       action("Copy link", async () => {
         await navigator.clipboard.writeText(judgeLink(j.code));
         toast(`Copied ${j.name}'s link.`);
       }, "small share"),
       el("span", { class: "row" },
         j.submitted && action("Let them edit", call("unlock", { id: j.id }), "small"),
-        action(j.noShow ? "Mark here" : "Not here", call("no-show", { id: j.id, value: !j.noShow }), "small"),
-        action("New code", async () => confirm(`Give ${j.name} a new code? Their old link stops working.`) && call("new-code", { id: j.id })(), "small")),
+        !j.removed && action(j.noShow ? "Mark here" : "Not here", call("no-show", { id: j.id, value: !j.noShow }), "small"),
+        state.phase !== "finished" && action(j.removed ? "Put back" : "Remove", async () => (j.removed || confirm(`Remove ${j.name}? They're signed out and none of their scores count. If they only left early, use "Not here" instead.`)) && call("remove", { id: j.id, value: !j.removed })(), "small"),
+        !j.removed && action("New code", async () => confirm(`Give ${j.name} a new code? Their old link stops working.`) && call("new-code", { id: j.id })(), "small")),
     ])), add("Another judge's name", "add-judge")),
     state.teams.length > 0 && card("Teams", table(["Table", ...(hasRooms ? ["Room"] : []), "Name", ...(judging ? ["Scores"] : []), ""], state.teams.map((t) => [
       String(t.tableNo), ...(hasRooms ? [t.room ?? ""] : []), el("span", { text: t.name }), ...(judging ? [`${t.scored} of ${state.settings.visits}`] : []),
@@ -206,12 +216,13 @@ function peopleCards() {
 }
 
 function resultsCard() {
+  const unscored = (r) => r.unscored.length > 0 && el("p", { class: "alert", text: `Not ranked, because nobody scored them: ${r.unscored.join(", ")}.` });
   const ranking = ({ teams, warning }) => (warning ? el("p", { class: "alert", text: `Can't rank yet. ${warning}` }) : table(
     ["Rank", "Team", "Final", "Super Likes", "Corrected", "Average", "Judges"],
     teams.map((t) => [String(t.rank), el("span", { text: t.team }), t.final.toFixed(2), String(t.superLikes), t.corrected.toFixed(2), t.average.toFixed(2), String(t.judges)])));
-  const show = results && [ranking(results), results.prizes.map((p) => [el("h3", { text: p.prize }), ranking(p)])].flat(2);
+  const show = results && [unscored(results), ranking(results), results.prizes.map((p) => [el("h3", { text: p.prize }), unscored(p), ranking(p)])].flat(2);
   return card("Results",
-    el("p", { class: "soft", text: "Scores are corrected for strict and generous judges. The top 10% are level at 10 on purpose, so look at those projects again before you pick winners." }),
+    el("p", { class: "soft", text: "Scores are corrected for strict and generous judges. The top teams are level at 10 on purpose, so look at those projects again before you pick winners." }),
     el("div", { class: "row" },
       action(results ? "Update" : "Show results", async () => {
         results = await api("/organizer/results");
@@ -252,7 +263,14 @@ function draw(force = false) {
 
 async function refresh(force = false) {
   try {
+    const before = state && JSON.stringify([state.visits, state.judges, state.teams, state.phase]);
     state = await api("/organizer");
+    // Results on screen must match the scores, so load them again when anything changes.
+    if (results && (force === true || before !== JSON.stringify([state.visits, state.judges, state.teams, state.phase]) || state.phase === "judging")) {
+      const latest = await api("/organizer/results");
+      if (JSON.stringify(latest) !== JSON.stringify(results)) shown = "";
+      results = latest;
+    }
     draw(force === true);
   } catch (error) {
     if (error.status === 401) {

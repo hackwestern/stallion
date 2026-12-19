@@ -25,8 +25,8 @@ Open `http://localhost:3000/organizer` and sign in with that password.
 3. **Judges:** choose **Let judges sign up with a QR code** and show it at your judge briefing. Judges scan it and type their name. Or add one per line and send each judge their link.
 4. **Routes:** plan them, and you'll see when judging will finish.
 5. **Judge:** start each round. You can pause, add a minute, or end a round early. Judges can still score a team after its round ends.
-6. **Catch up:** after the last round, plan catch-up rounds. Teams that missed a judge get another one.
-7. **Finish:** show the results and download them.
+6. **Catch up:** after the last round, plan catch-up rounds. Teams that missed a judge get another one. The screen also names judges who visited a team but never saved a score.
+7. **Finish:** you're warned if any team is short of scores. Then show the results and download them.
 
 Share the main address with teams. They can find their table, see when a judge is coming and report one who never came. It never shows scores or judge names.
 
@@ -75,8 +75,8 @@ docker run -p 3000:3000 -v stallion-data:/data -e STALLION_PASSWORD="choose-a-lo
 
 ## If something goes wrong
 
-- **A judge loses signal:** they can keep scoring. Scores wait on their phone and send when they're back online. They shouldn't clear their browser or switch phones until then.
+- **A judge loses signal:** they can keep scoring. Their whole route opens up, and scores wait on their phone until they're back online. They should keep the page open, because it can't load again without a connection.
 - **The app restarts:** the round and every sent score are still there.
 - **A code gets out:** choose **New code** next to that judge. The old link stops working and signs out whoever used it.
-- **The sign-up code gets out:** choose **Close sign-up**, then mark anyone who shouldn't be there as "Not here". Opening it again makes a new code.
+- **The sign-up code gets out:** choose **Close sign-up**, then choose **Remove** next to anyone who shouldn't be there. That signs them out and drops their scores. "Not here" is for judges who left early, and keeps the scores they gave. Opening it again makes a new code.
 - **You want a backup:** choose **Download all scores** between rounds.

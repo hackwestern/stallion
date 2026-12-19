@@ -53,7 +53,7 @@ table { width: 100%; border-collapse: collapse; font-size: 0.875rem; white-space
 th, td { padding: 0.5rem 0.75rem; text-align: left; border-bottom: 1px solid var(--line); }
 thead th { position: sticky; top: 0; z-index: 1; background: var(--bg); }
 td .name, th .name { display: block; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; }
-td.scored { background: #e2f4e6; } td.judging { background: var(--pale); } td.missed, td.missing { background: #fbdac4; } td.absent { color: var(--soft); text-decoration: line-through; }
+td.scored { background: #e2f4e6; } td.judging { background: var(--pale); } td.missed, td.missing { background: #fbdac4; } td.absent, td.removed, .gone { color: var(--soft); text-decoration: line-through; }
 th.now { color: #0a5cad; background: var(--pale); }
 details summary { cursor: pointer; font-weight: 600; }
 #toast { position: fixed; left: 50%; bottom: 1.25rem; z-index: 5; max-width: calc(100vw - 2rem); padding: 0.75rem 1.1rem; color: #fff; background: var(--ink); border-radius: 0.75rem; transform: translateX(-50%); }

@@ -17,16 +17,18 @@ const SCHEMA = `
     url TEXT, room TEXT, prizes TEXT NOT NULL DEFAULT '[]', absent INTEGER NOT NULL DEFAULT 0) STRICT;
   CREATE TABLE IF NOT EXISTS judge (
     id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, code TEXT NOT NULL UNIQUE,
-    prize TEXT, no_show INTEGER NOT NULL DEFAULT 0, submitted_at INTEGER) STRICT;
+    prize TEXT, no_show INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0, submitted_at INTEGER) STRICT;
+  -- AUTOINCREMENT: an id is never used again, so a score sent late can't land on another team.
   CREATE TABLE IF NOT EXISTS visit (
-    id INTEGER PRIMARY KEY, round INTEGER NOT NULL,
+    id INTEGER PRIMARY KEY AUTOINCREMENT, round INTEGER NOT NULL,
     judge_id INTEGER NOT NULL REFERENCES judge(id) ON DELETE CASCADE,
     team_id INTEGER NOT NULL REFERENCES team(id) ON DELETE CASCADE,
     started_at INTEGER, missing_at INTEGER,
     UNIQUE (judge_id, team_id), UNIQUE (judge_id, round), UNIQUE (team_id, round)) STRICT;
   CREATE TABLE IF NOT EXISTS score (
     visit_id INTEGER PRIMARY KEY REFERENCES visit(id), ratings TEXT NOT NULL,
-    super_like INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', saved_at INTEGER NOT NULL) STRICT;
+    super_like INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',
+    edited_at INTEGER NOT NULL) STRICT; -- when the judge made the edit, not when it arrived
   CREATE TABLE IF NOT EXISTS session (
     token_hash TEXT PRIMARY KEY, judge_id INTEGER REFERENCES judge(id) ON DELETE CASCADE,
     expires_at INTEGER NOT NULL) STRICT;
@@ -48,7 +50,8 @@ const DEFAULTS = {
 };
 
 const MAX_JUDGES = 500;
-const REPORT_AFTER_MS = 60_000;
+/** Teams wait this long before they can say no judge came: a minute, or half of a short round. */
+const reportAfter = (s) => Math.min(60_000, (s.roundMinutes * 60_000) / 2);
 const SESSION_MS = 3 * 24 * 60 * 60 * 1000;
 // No 0/O, 1/I/L: codes get read aloud and typed on phones.
 const ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
@@ -147,6 +150,7 @@ export function openEvent(path, { now = Date.now } = {}) {
     s.total = get("SELECT coalesce(max(round), 0) AS n FROM visit").n;
     return s;
   };
+  if (!get("SELECT 1 FROM setting WHERE key = 'id'")) run("INSERT INTO setting VALUES ('id', ?)", JSON.stringify(newCode()));
   const set = (values) => {
     for (const [key, value] of Object.entries(values)) {
       run("INSERT INTO setting VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, JSON.stringify(value));
@@ -154,6 +158,13 @@ export function openEvent(path, { now = Date.now } = {}) {
   };
   const inSetup = () => {
     if (settings().phase !== "setup") refuse("Judging has started, so this can't change now.");
+  };
+  const notFinished = () => {
+    if (settings().phase === "finished") refuse("Judging is finished. Reopen it to change this.");
+  };
+  /** Stops a button pressed on an old screen from changing a newer round. */
+  const expectRound = (round) => {
+    if (round !== settings().round) refuse("The round changed before you pressed that. Check the screen and try again.");
   };
   const roundIsOn = (s) => s.clock === "running" || s.clock === "paused";
   const clearPlan = () => run("DELETE FROM visit");
@@ -259,7 +270,10 @@ export function openEvent(path, { now = Date.now } = {}) {
   const plan = atomic(() => {
     inSetup();
     clearPlan();
-    for (const { judge, rounds } of explain(() => buildSchedule(teamsFor(), judgesFor(), { visits: settings().visits }))) {
+    if (settings().visits === 1 && judgesFor().length > 1) refuse("Use 2 or more judges per team. With 1, there's no way to tell a strict judge from a weak team.");
+    // Judges from one company are often listed together. Mixed up, they don't all start in one corner.
+    const judges = judgesFor().map((id) => [Math.random(), id]).sort((a, b) => a[0] - b[0]).map(([, id]) => id);
+    for (const { judge, rounds } of explain(() => buildSchedule(teamsFor(), judges, { visits: settings().visits }))) {
       rounds.forEach((team, r) => team !== null && addVisit(r + 1, judge, team));
     }
     planPrizes();
@@ -309,19 +323,33 @@ export function openEvent(path, { now = Date.now } = {}) {
 
   const setAbsent = atomic((id, absent) => {
     exists("team", id);
+    notFinished();
     if (settings().phase === "setup") clearPlan();
     run("UPDATE team SET absent = ? WHERE id = ?", absent ? 1 : 0, id);
   });
+  /** For a judge who left or never came. Scores they already gave still count. */
   const setNoShow = atomic((id, noShow) => {
-    exists("judge", id);
+    if (exists("judge", id).removed) refuse("That judge was removed. Put them back first.");
+    notFinished();
     if (settings().phase === "setup") clearPlan();
     run("UPDATE judge SET no_show = ? WHERE id = ?", noShow ? 1 : 0, id);
   });
+  /** For someone who shouldn't be judging. They're signed out and none of their scores count. */
+  const setRemoved = atomic((id, removed) => {
+    exists("judge", id);
+    notFinished();
+    if (settings().phase === "setup") clearPlan();
+    run("UPDATE judge SET removed = ?, no_show = ? WHERE id = ?", removed ? 1 : 0, removed ? 1 : 0, id);
+    if (removed) freshCode(id);
+  });
   const resetCode = atomic((id) => {
     exists("judge", id);
+    freshCode(id);
+  });
+  const freshCode = (id) => {
     run("UPDATE judge SET code = ? WHERE id = ?", newCode(), id);
     run("DELETE FROM session WHERE judge_id = ?", id);
-  });
+  };
 
   // ---- The clock ----
 
@@ -357,15 +385,77 @@ export function openEvent(path, { now = Date.now } = {}) {
   /** Visits as plain rows, with everything the screens need. */
   const visits = () =>
     all(`SELECT v.id, v.round, v.judge_id AS judgeId, v.team_id AS teamId, v.started_at AS startedAt, v.missing_at AS missingAt,
-                t.name AS team, t.table_no AS tableNo, t.url, t.room, t.absent, j.name AS judge, j.prize, j.no_show AS noShow,
-                s.ratings, s.super_like AS superLike, s.note
+                t.name AS team, t.table_no AS tableNo, t.url, t.room, t.absent, j.name AS judge, j.prize, j.no_show AS noShow, j.removed,
+                s.ratings, s.super_like AS superLike, s.note, s.edited_at AS editedAt
          FROM visit v JOIN team t ON t.id = v.team_id JOIN judge j ON j.id = v.judge_id LEFT JOIN score s ON s.visit_id = v.id
          ORDER BY v.round, t.table_no`).map((v) => ({ ...v, ratings: v.ratings && JSON.parse(v.ratings) }));
+
+  /** Scored, or seen by a judge who can still score it. */
+  const counts = (v) => !v.removed && Boolean(v.ratings || (v.startedAt && !v.missingAt && !v.noShow));
+
+  /** Who has seen each team: one group for the main prizes, and one for each prize with its own judges. */
+  const coverage = (include) => {
+    const s = settings();
+    const list = visits().filter(include);
+    return [null, ...judgedPrizes()].map((prize) => {
+      const seenBy = new Map(teamsFor(prize).map((t) => [t, new Set()]));
+      for (const v of list) if (v.prize === prize) seenBy.get(v.teamId)?.add(v.judgeId);
+      return { prize, need: prize === null ? s.visits : Math.max(1, Math.min(s.prizeVisits, judgesFor(prize).length)), seenBy };
+    });
+  };
+
+  /** Add a visit. If this judge missed the same team before, move that visit instead. */
+  const place = (round, judge, team) => {
+    const old = get("SELECT id FROM visit WHERE judge_id = ? AND team_id = ?", judge, team);
+    if (old) run("UPDATE visit SET round = ?, started_at = NULL, missing_at = NULL WHERE id = ?", round, old.id);
+    else addVisit(round, judge, team);
+  };
+
+  /**
+   * Scores can only be compared if shared teams link all the judges. A judge
+   * who replaced someone may share none, so send them to a team from the rest.
+   */
+  const bridge = (groups, free) => {
+    let added = 0;
+    for (const { prize, seenBy } of groups) {
+      for (let tries = 0; tries < 50; tries++) {
+        const seen = [...seenBy].filter(([, judges]) => judges.size > 0);
+        if (seen.length === 0) break;
+        const linked = new Set(seen[0][1]);
+        for (let size = 0; size < linked.size; ) {
+          size = linked.size;
+          for (const [, judges] of seen) if ([...judges].some((j) => linked.has(j))) judges.forEach((j) => linked.add(j));
+        }
+        const apart = ([, judges]) => ![...judges].some((j) => linked.has(j));
+        if (!seen.some(apart)) break;
+        const options = free.filter((j) => j.prize === prize).flatMap(({ id }) =>
+          seen.filter((entry) => (linked.has(id) ? apart(entry) : !apart(entry)) && !entry[1].has(id)).map(([team, judges]) => ({ id, team, judges })));
+        // Only a judge who has seen a team, or will, joins the two sides.
+        const option = options.find(({ id }) => seen.some(([, judges]) => judges.has(id)));
+        if (!option) break;
+        let round = settings().round + 1;
+        while (get("SELECT 1 FROM visit WHERE round = ? AND (judge_id = ? OR team_id = ?)", round, option.id, option.team)) round++;
+        place(round, option.id, option.team);
+        option.judges.add(option.id);
+        added++;
+      }
+    }
+    return added;
+  };
+
+  /** What's still missing before the ranking is complete. */
+  const gaps = () => {
+    const short = coverage((v) => v.ratings && !v.removed).flatMap(({ prize, need, seenBy }) =>
+      [...seenBy].filter(([, judges]) => judges.size < need).map(([team, judges]) => ({ prize, team: exists("team", team).name, has: judges.size, need })));
+    const owed = visits().filter((v) => counts(v) && !v.ratings && !v.absent).map((v) => ({ judge: v.judge, team: v.team }));
+    return { short, owed };
+  };
 
   /**
    * After the last round, send other judges to the teams that were missed.
    * A visit counts if it is scored, or if its judge did see the team and can
-   * still score it. Everything else is planned again in extra rounds.
+   * still score it. Everything else is planned again in extra rounds. Missed
+   * visits are kept, because that judge's phone may still send a score.
    */
   const catchUp = atomic(() => {
     const s = settings();
@@ -374,18 +464,11 @@ export function openEvent(path, { now = Date.now } = {}) {
     if (upcoming.some((v) => !v.absent && !v.noShow) && !s.catchingUp) refuse("Finish the planned rounds first.");
     const missedBy = new Set(); // "judge:team", so a missed team goes to someone else if anyone is free
     for (const v of visits()) {
-      const seen = v.ratings || (v.startedAt && !v.missingAt && !v.noShow);
-      if (seen) continue;
+      if (counts(v)) continue;
       if (v.round <= s.round) missedBy.add(`${v.judgeId}:${v.teamId}`);
-      run("DELETE FROM visit WHERE id = ?", v.id);
+      else run("DELETE FROM visit WHERE id = ?", v.id);
     }
-    // One group for the main prizes, and one for each prize with its own judges.
-    const groups = [null, ...judgedPrizes()].map((prize) => ({
-      prize,
-      need: prize === null ? s.visits : Math.min(s.prizeVisits, judgesFor(prize).length),
-      seenBy: new Map(teamsFor(prize).map((t) => [t, new Set()])),
-    }));
-    for (const v of visits()) groups.find((g) => g.prize === v.prize).seenBy.get(v.teamId)?.add(v.judgeId);
+    const groups = coverage(counts);
     const free = all("SELECT id, prize FROM judge WHERE no_show = 0 AND submitted_at IS NULL ORDER BY id");
     const load = new Map(free.map((j) => [j.id, 0]));
     const missing = () => groups.flatMap(({ prize, need, seenBy }) =>
@@ -400,7 +483,7 @@ export function openEvent(path, { now = Date.now } = {}) {
         const cost = (j) => (missedBy.has(`${j}:${team}`) ? 1000 : 0) + load.get(j);
         const judge = free.filter((j) => j.prize === prize && !busy.has(j.id) && !judges.has(j.id)).map((j) => j.id).sort((a, b) => cost(a) - cost(b))[0];
         if (judge === undefined) continue;
-        addVisit(round, judge, team);
+        place(round, judge, team);
         judges.add(judge);
         busy.add(judge).add(`team ${team}`);
         load.set(judge, load.get(judge) + 1);
@@ -409,13 +492,16 @@ export function openEvent(path, { now = Date.now } = {}) {
       if (placed === 0) break;
       added += placed;
     }
+    added += bridge(groups, free);
     set({ catchingUp: true });
-    return { added, unfilled: new Set(missing().map((m) => m.team)).size };
+    return { added, waiting: visits().filter((v) => counts(v) && !v.ratings && !v.absent).length, unfilled: new Set(missing().map((m) => m.team)).size };
   });
 
-  const finish = atomic(() => {
+  const finish = atomic((anyway = false) => {
     const s = settings();
     if (s.phase !== "judging" || roundIsOn(s)) refuse("End the round first.");
+    const { short } = gaps();
+    if (short.length > 0 && !anyway) refuse(`${short.length} ${short.length === 1 ? "team doesn't" : "teams don't"} have enough scores yet.`);
     set({ phase: "finished" });
   });
   const reopen = atomic(() => {
@@ -431,7 +517,8 @@ export function openEvent(path, { now = Date.now } = {}) {
     const visit = get("SELECT * FROM visit WHERE id = ? AND judge_id = ?", visitId, judgeId) ?? refuse("That isn't one of your teams.");
     const judge = exists("judge", judgeId);
     if (s.phase !== "judging") refuse("Judging isn't open.");
-    if (visit.round > s.round) refuse("That round hasn't started yet.");
+    // A missed visit can be moved to a catch-up round while its first score is still on a phone.
+    if (visit.round > s.round && !s.catchingUp) refuse("That round hasn't started yet.");
     if (judge.no_show) refuse("You're marked as not here. Talk to an organizer.");
     if (judge.submitted_at) refuse("You've already submitted your scores.");
     return { s, visit };
@@ -440,17 +527,21 @@ export function openEvent(path, { now = Date.now } = {}) {
     const { visit } = openVisit(judgeId, visitId);
     run("UPDATE visit SET started_at = coalesce(started_at, ?), missing_at = NULL WHERE id = ?", now(), visit.id);
   });
-  const saveScore = atomic((judgeId, visitId, { ratings, superLike, note }) => {
+  const saveScore = atomic((judgeId, visitId, { ratings, superLike, note, editedAt = now() }) => {
     const { s, visit } = openVisit(judgeId, visitId);
     const valid = (r) => typeof r === "number" && r >= 1 && r <= 10 && Number.isInteger(r * 2);
     if (!Array.isArray(ratings) || ratings.length !== s.criteria.length || !ratings.every(valid)) {
       refuse("Give every criterion a score from 1 to 10.");
     }
     if (note !== undefined && (typeof note !== "string" || note.length > 2000)) refuse("Keep the note under 2,000 characters.");
+    if (!Number.isSafeInteger(editedAt)) refuse("That save has no time on it.");
+    // Two tabs, or a slow connection, can deliver an old edit after a newer one.
+    const saved = get("SELECT edited_at FROM score WHERE visit_id = ?", visit.id);
+    if (saved && editedAt < saved.edited_at) refuse("A newer score for this team is already saved, so that one was kept.");
     run("UPDATE visit SET started_at = coalesce(started_at, ?), missing_at = NULL WHERE id = ?", now(), visit.id);
     run(`INSERT INTO score VALUES (?, ?, ?, ?, ?) ON CONFLICT (visit_id) DO UPDATE SET
-           ratings = excluded.ratings, super_like = excluded.super_like, note = excluded.note, saved_at = excluded.saved_at`,
-      visit.id, JSON.stringify(ratings), superLike === true ? 1 : 0, note ?? "", now());
+           ratings = excluded.ratings, super_like = excluded.super_like, note = excluded.note, edited_at = excluded.edited_at`,
+      visit.id, JSON.stringify(ratings), superLike === true ? 1 : 0, note ?? "", editedAt);
   });
   const submitScores = atomic((judgeId) => {
     const s = settings();
@@ -470,7 +561,7 @@ export function openEvent(path, { now = Date.now } = {}) {
     if (!roundIsOn(s)) refuse("There's no round on right now.");
     const visit = get("SELECT * FROM visit WHERE team_id = ? AND round = ?", teamId, s.round) ?? refuse("No judge is due at your table this round.");
     if (visit.started_at) refuse("Your judge has already started.");
-    if (s.roundMinutes * 60_000 - s.left < REPORT_AFTER_MS) refuse("Give your judge a minute to get there.");
+    if (s.roundMinutes * 60_000 - s.left < reportAfter(s)) refuse("Give your judge a minute to get there.");
     run("UPDATE visit SET missing_at = coalesce(missing_at, ?) WHERE id = ?", now(), visit.id);
   });
 
@@ -484,10 +575,11 @@ export function openEvent(path, { now = Date.now } = {}) {
     return {
       ...clockView(s),
       criteria: s.criteria,
+      phone: `${s.id}-${judge.id}`, // keeps this judge's unsent scores apart from anyone else's on the same phone
       judge: { id: judge.id, name: judge.name, prize: judge.prize, submitted: judge.submitted_at !== null, noShow: judge.no_show === 1 },
       visits: visits().filter((v) => v.judgeId === judgeId).map((v) => ({
         id: v.id, round: v.round, team: v.team, tableNo: v.tableNo, room: v.room, url: v.url, absent: v.absent === 1, started: v.startedAt !== null,
-        score: v.ratings && { ratings: v.ratings, superLike: v.superLike === 1, note: v.note },
+        score: v.ratings && { ratings: v.ratings, superLike: v.superLike === 1, note: v.note, editedAt: v.editedAt },
       })),
     };
   };
@@ -498,7 +590,7 @@ export function openEvent(path, { now = Date.now } = {}) {
     const list = visits();
     return {
       ...clockView(s),
-      canReport: roundIsOn(s) && s.roundMinutes * 60_000 - s.left >= REPORT_AFTER_MS,
+      canReport: roundIsOn(s) && s.roundMinutes * 60_000 - s.left >= reportAfter(s),
       teams: all("SELECT id, name, room, table_no AS tableNo FROM team WHERE absent = 0 ORDER BY table_no").map((t) => {
         const mine = list.filter((v) => v.teamId === t.id && !v.noShow);
         const current = mine.find((v) => v.round === s.round && roundIsOn(s));
@@ -513,12 +605,14 @@ export function openEvent(path, { now = Date.now } = {}) {
   };
 
   const rank = (prize) => {
-    const marks = visits().filter((v) => v.ratings && !v.absent && v.prize === prize)
+    const marks = visits().filter((v) => v.ratings && !v.absent && !v.removed && v.prize === prize)
       .map((v) => ({ judge: v.judge, team: v.team, score: mean(v.ratings), superLike: v.superLike === 1 }));
+    const scored = new Set(marks.map((m) => m.team));
+    const unscored = all("SELECT id, name FROM team ORDER BY table_no").filter((t) => teamsFor(prize).includes(t.id) && !scored.has(t.name)).map((t) => t.name);
     try {
-      return { ...scoreTeams(marks), warning: null };
+      return { ...scoreTeams(marks), unscored, warning: null };
     } catch (error) {
-      return { teams: [], judges: [], warning: error.message };
+      return { teams: [], judges: [], unscored, warning: error.message };
     }
   };
   /** Each prize is ranked only on its own judges' scores. */
@@ -531,17 +625,18 @@ export function openEvent(path, { now = Date.now } = {}) {
       ...clockView(s),
       mainRounds: Math.max(0, ...list.filter((v) => v.prize === null).map((v) => v.round)),
       joinCode: s.joinCode,
+      ...(s.phase === "setup" ? { short: [], owed: [] } : gaps()),
       prizes: allPrizes(),
       settings: { name: s.name, visits: s.visits, prizeVisits: s.prizeVisits, roundMinutes: s.roundMinutes, bufferSeconds: s.bufferSeconds, criteria: s.criteria },
       teams: all("SELECT id, name, room, table_no AS tableNo, absent FROM team ORDER BY table_no").map((t) => ({
-        ...t, absent: t.absent === 1, scored: list.filter((v) => v.teamId === t.id && v.prize === null && v.ratings).length,
+        ...t, absent: t.absent === 1, scored: list.filter((v) => v.teamId === t.id && v.prize === null && v.ratings && !v.removed).length,
       })),
-      judges: all("SELECT id, name, code, prize, no_show, submitted_at FROM judge ORDER BY prize IS NOT NULL, prize, id").map((j) => ({
-        id: j.id, name: j.name, code: j.code, prize: j.prize, noShow: j.no_show === 1, submitted: j.submitted_at !== null,
+      judges: all("SELECT id, name, code, prize, no_show, removed, submitted_at FROM judge ORDER BY prize IS NOT NULL, prize, id").map((j) => ({
+        id: j.id, name: j.name, code: j.code, prize: j.prize, noShow: j.no_show === 1, removed: j.removed === 1, submitted: j.submitted_at !== null,
       })),
       visits: list.map((v) => ({
         id: v.id, round: v.round, judgeId: v.judgeId, team: v.team, tableNo: v.tableNo,
-        status: v.ratings ? "scored" : v.absent ? "absent" : v.missingAt ? "missing" : v.startedAt ? "judging" : v.round < s.round || (v.round === s.round && s.clock === "ended") ? "missed" : "todo",
+        status: v.removed ? "removed" : v.ratings ? "scored" : v.absent ? "absent" : v.missingAt ? "missing" : v.startedAt ? "judging" : v.round < s.round || (v.round === s.round && s.clock === "ended") ? "missed" : "todo",
       })),
     };
   };
@@ -549,8 +644,8 @@ export function openEvent(path, { now = Date.now } = {}) {
   const scoresCsv = () => {
     const { criteria } = settings();
     return toCsv([
-      ["round", "judge", "prize", "team", "score", "super_like", ...criteria, "note"],
-      ...visits().filter((v) => v.ratings).map((v) => [v.round, v.judge, v.prize ?? "", v.team, mean(v.ratings), v.superLike ? "yes" : "", ...v.ratings, v.note]),
+      ["round", "judge", "prize", "team", "score", "super_like", ...criteria, "note", "counts"],
+      ...visits().filter((v) => v.ratings).map((v) => [v.round, v.judge, v.prize ?? "", v.team, mean(v.ratings), v.superLike ? "yes" : "", ...v.ratings, v.note, v.removed ? "no, judge removed" : v.absent ? "no, team not here" : "yes"]),
     ]);
   };
 
@@ -574,7 +669,7 @@ export function openEvent(path, { now = Date.now } = {}) {
   const logout = (token) => token && run("DELETE FROM session WHERE token_hash = ?", hash(token));
 
   return {
-    configure, importTeams, importJudges, plan, addTeam, addJudge, setPrize, setJoining, join, setAbsent, setNoShow, resetCode, unlockJudge,
+    configure, importTeams, importJudges, plan, addTeam, addJudge, setPrize, setJoining, join, setAbsent, setNoShow, setRemoved, expectRound, resetCode, unlockJudge,
     startRound, pause, resume, addMinute, endRound, catchUp, finish, reopen,
     startVisit, saveScore, submitScores, reportMissing,
     judgeView, boardView, adminView, results, scoresCsv,

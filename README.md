@@ -66,13 +66,14 @@ Add `--start 10:00 --minutes 7` to the schedule to get round times and the finis
 Each judge is compared with the other judges who scored the same teams. A judge who keeps landing below them is probably strict, so their scores go up.
 
 - **Corrected** is the team's average after the correction.
-- **Final** rescales that so an average team gets 5 and the top 10% all get 10. Three scores can't reliably separate the very best teams, so look at those projects again yourselves.
+- **Final** rescales that so an average team gets 5 and about the top 10% get 10. If fewer teams are above average, fewer get 10. Three scores can't reliably separate the very best teams, so look at those projects again yourselves.
 - **Super likes** break ties in Final. Teams that are still level share a rank.
 
 ## Limits of the browser tool
 
 - It needs at least as many teams as judges.
 - It doesn't handle no-shows or prizes with their own judges. The [live app](docs/app.md) does. If a judge or team drops out, move those visits by hand or leave the scores blank. The scoring copes with missing visits as long as shared teams still link all the judges.
+- The correction helps most when strict judges are spread around the room. In our simulations of 89 and 100 teams, it put 66% to 70% of the true top 10% in the top 10%, against 58% to 68% for plain averages. Mix up your judge list before you plan, so judges from one company don't all start in one corner.
 - If all three of a team's judges are strict and share few other teams, the correction is weaker.
 
 ## Use it in your own app

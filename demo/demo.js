@@ -37,7 +37,7 @@ let quality;
 const clamp = (n) => Math.min(10, Math.max(1, Math.round(n * 2) / 2));
 function botScores(visit) {
   const judge = event.adminView().judges.find((j) => j.id === visit.judgeId).name;
-  const ratings = event.adminView().settings.criteria.map(() => clamp(quality.get(visit.team) + (JUDGES[judge] ?? 0) + Math.random() * 1.5 - 0.75));
+  const ratings = event.adminView().settings.criteria.map(() => clamp((quality.get(visit.team) ?? 5) + (JUDGES[judge] ?? 0) + Math.random() * 1.5 - 0.75));
   event.saveScore(visit.judgeId, visit.id, { ratings, superLike: quality.get(visit.team) > 7.5 && Math.random() < 0.5 });
 }
 const thisRound = () => {
@@ -52,15 +52,15 @@ function begin() {
   event.importTeams(TEAMS);
   event.importJudges(["judge,prize", ...Object.keys(JUDGES).map((j) => `${j},`), `${PRIZE_JUDGE},Best Accessibility Hack`].join("\n"));
   event.plan();
-  const { teams, judges } = event.adminView();
+  const { teams, judges, visits: planned } = event.adminView();
   you = judges[0].id;
   quality = new Map(teams.map((t, i) => [t.name, 3 + ((i * 7) % teams.length) * (5.5 / teams.length)]));
   // Two rounds are done, with one visit missed. The third has just started.
   for (let round = 1; round <= 2; round++) {
     event.startRound();
     const visits = thisRound();
-    const missed = round === 1 ? visits.find((v) => v.judgeId === judges[4].id) : null;
-    for (const v of visits) if (v !== missed) botScores(v);
+    const missed = round === 1 ? planned.find((v) => v.round === 1 && v.judgeId === judges[4].id) : null;
+    for (const v of visits) if (v.id !== missed?.id) botScores(v);
     event.endRound();
   }
   event.startRound();
@@ -95,7 +95,7 @@ function skipToResults() {
       play();
     }
   } while (event.catchUp().added > 0);
-  event.finish();
+  event.finish(true);
   openScreens();
 }
 

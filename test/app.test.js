@@ -30,7 +30,7 @@ test("a whole event, with a missed team picked up in a catch-up round", () => {
   while (e.adminView().round < e.adminView().total) playRound((v) => v.id === missed.id);
   assert.equal(e.adminView().visits.find((v) => v.id === missed.id).status, "missed");
 
-  assert.deepEqual(e.catchUp(), { added: 1, unfilled: 0 });
+  assert.deepEqual(e.catchUp(), { added: 1, waiting: 0, unfilled: 0 });
   e.startRound();
   const again = e.adminView().visits.find((v) => v.round === 7);
   assert.equal(again.team, missed.team);
@@ -211,6 +211,101 @@ test("prizes are ranked on their own scores, also after catch-up rounds", () => 
   }
 });
 
+test("a late score always belongs to the team it was given to", () => {
+  const { e } = setup({ teams: 3, judges: 3 });
+  const offline = e.adminView().judges[2].id;
+  const theirs = e.adminView().visits.filter((v) => v.judgeId === offline);
+  while (e.adminView().round < e.adminView().total) {
+    e.startRound();
+    for (const v of e.adminView().visits) if (v.round === e.adminView().round && v.judgeId !== offline) e.saveScore(v.judgeId, v.id, { ratings: [2, 2] });
+    e.endRound();
+  }
+  e.catchUp();
+  e.startRound();
+  const other = e.adminView().judges[0].id;
+  for (const v of theirs) {
+    e.saveScore(offline, v.id, { ratings: [9, 9], note: v.team });
+    assert.throws(() => e.saveScore(other, v.id, { ratings: [9, 9] }), /isn't one of your teams/);
+  }
+  for (const line of e.scoresCsv().split("\n").filter((l) => l.includes(",9,"))) assert.equal(line.split(",")[3], line.split(",")[8], line);
+  assert.equal(e.scoresCsv().split("\n").filter((l) => l.includes(",9,")).length, 3);
+});
+
+test("a score that arrives late never replaces a newer one", () => {
+  const { e, clock, visitsIn } = setup();
+  e.startRound();
+  const v = visitsIn(1)[0];
+  e.saveScore(v.judgeId, v.id, { ratings: [9, 9], editedAt: clock.t + 2 });
+  assert.throws(() => e.saveScore(v.judgeId, v.id, { ratings: [6, 6], editedAt: clock.t + 1 }), /newer score/);
+  assert.deepEqual(e.judgeView(v.judgeId).visits[0].score.ratings, [9, 9]);
+  e.saveScore(v.judgeId, v.id, { ratings: [7, 7], editedAt: clock.t + 2 });
+});
+
+test("judging can't finish quietly with teams unscored", () => {
+  const { e, playRound } = setup();
+  while (e.adminView().round < e.adminView().total) {
+    playRound((v) => v.team === "Team 1" && (e.startVisit(v.judgeId, v.id), true));
+  }
+  assert.deepEqual(e.catchUp(), { added: 0, waiting: 3, unfilled: 0 });
+  assert.equal(e.adminView().owed.length, 3);
+  assert.deepEqual(e.adminView().short, [{ prize: null, team: "Team 1", has: 0, need: 3 }]);
+  assert.throws(() => e.finish(), /1 team doesn't have enough scores/);
+  e.finish(true);
+  assert.deepEqual(e.results().unscored, ["Team 1"]);
+  assert.throws(() => e.setAbsent(1, true), /Reopen/);
+});
+
+test("removing a judge drops their scores and signs them out, unlike leaving early", () => {
+  const { e, visitsIn, score } = setup();
+  e.startRound();
+  const [a, b] = visitsIn(1);
+  score(a, 9);
+  score(b, 9);
+  const token = e.loginJudge(e.adminView().judges.find((j) => j.id === a.judgeId).code);
+  e.setRemoved(a.judgeId, true);
+  e.setNoShow(b.judgeId, true);
+  assert.equal(e.whoIs(token), null);
+  assert.equal(e.adminView().teams.find((t) => t.name === a.team).scored, 0);
+  assert.equal(e.adminView().teams.find((t) => t.name === b.team).scored, 1);
+  assert.match(e.scoresCsv(), /no, judge removed/);
+  e.setRemoved(a.judgeId, false);
+  assert.equal(e.adminView().teams.find((t) => t.name === a.team).scored, 1);
+});
+
+test("a replacement judge also sees a team the first judge scored, so a prize can be ranked", () => {
+  const e = withPrizes({ teams: 12, judges: 6, health: 1, design: 1 });
+  const first = e.adminView().judges.find((j) => j.prize === "Health").id;
+  while (e.adminView().round < e.adminView().total) {
+    e.startRound();
+    for (const v of e.adminView().visits) if (v.round === e.adminView().round && (v.judgeId !== first || v.round <= 2)) e.saveScore(v.judgeId, v.id, { ratings: [5] });
+    e.endRound();
+  }
+  e.setNoShow(first, true);
+  e.addJudge("Replacement");
+  e.setPrize(e.adminView().judges.find((j) => j.name === "Replacement").id, "Health");
+  e.catchUp();
+  while (e.adminView().round < e.adminView().total) {
+    e.startRound();
+    for (const v of e.adminView().visits) if (v.round === e.adminView().round) e.saveScore(v.judgeId, v.id, { ratings: [5] });
+    e.endRound();
+  }
+  e.finish();
+  const health = e.results().prizes.find((p) => p.prize === "Health");
+  assert.equal(health.warning, null);
+  assert.equal(health.teams.length, 4);
+});
+
+test("one judge per team is refused, and teams can report in short rounds", () => {
+  const { e, clock } = setup();
+  e.configure({ visits: 1 });
+  assert.throws(() => e.plan(), /2 or more/);
+  e.configure({ visits: 3, roundMinutes: 1 });
+  e.plan();
+  e.startRound();
+  clock.t += 31_000;
+  assert.equal(e.boardView().canReport, true);
+});
+
 test("a prize judge can join late, but nobody can switch prize once they have a route", () => {
   const e = withPrizes({ design: 1 });
   e.startRound();
@@ -267,7 +362,7 @@ test("over HTTP: every private route is closed to the wrong people", async (t) =
   const boss = cookieOf(loggedIn);
 
   const organizerRoutes = [["GET", ""], ["GET", "/results"], ["GET", "/results.csv"], ["GET", "/scores.csv"], ["GET", "/judges.csv"], ["GET", "/prizes.csv"],
-    ...["settings", "teams", "judges", "plan", "add-team", "add-judge", "prize", "joining", "absent", "no-show", "new-code", "unlock", "start", "pause", "resume", "add-minute", "end", "catch-up", "finish", "reopen"].map((p) => ["POST", `/${p}`])];
+    ...["settings", "teams", "judges", "plan", "add-team", "add-judge", "prize", "joining", "absent", "no-show", "remove", "new-code", "unlock", "start", "pause", "resume", "add-minute", "end", "catch-up", "finish", "reopen"].map((p) => ["POST", `/${p}`])];
   for (const [method, path] of organizerRoutes) {
     for (const cookie of [undefined, judge, "stallion=made-up"]) {
       assert.equal((await call(method, `/api/organizer${path}`, { cookie })).status, 401, `${method} ${path}`);
@@ -284,6 +379,8 @@ test("over HTTP: every private route is closed to the wrong people", async (t) =
   assert.equal((await call("POST", "/api/organizer/teams", { cookie: boss, body: { csv: "x".repeat(2_100_000) } })).status, 413);
   for (const path of ["/../package.json", "/%2e%2e/event.js", "/constructor", "/api/constructor"]) assert.equal((await call("GET", path)).status, 404);
 
+  assert.equal((await call("POST", "/api/organizer/start", { cookie: boss, body: { round: 0 } })).status, 200);
+  assert.match((await (await call("POST", "/api/organizer/end", { cookie: boss, body: { round: 0 } })).json()).error, /round changed/);
   await call("POST", "/api/organizer/new-code", { cookie: boss, body: { id: e.adminView().judges[0].id } });
   assert.equal((await call("GET", "/api/judge", { cookie: judge })).status, 401, "a new code signs the old device out");
   await call("POST", "/api/logout", { cookie: boss });
