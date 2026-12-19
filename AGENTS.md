@@ -39,6 +39,7 @@ Scores are real people's results. Never fill in, guess or change a score yoursel
 ## Working on the code
 
 - Plain JavaScript modules with no dependencies and no build step. Keep it that way.
-- `app/` is the live app: `event.js` has every rule, `server.js` decides who may call what, `public/` has the three screens. Put rules in `event.js`, never only in a screen.
+- `app/` is the live app: `event.js` has every rule, `routes.js` lists what each kind of person can ask for, `server.js` checks who is asking, `public/` has the three screens. Put rules in `event.js`, never only in a screen.
 - `src/` has the logic and is shared by the command line (`bin/cli.js`) and the web page (`index.html`), so it can't use Node-only APIs.
+- `demo/` runs the same `app/` code in a browser, with small stand-ins for `node:sqlite` and `node:crypto`. If `app/event.js` or `app/routes.js` needs another Node module, the demo breaks, so open it after changing them.
 - Run `npm test` before you finish. `test/expected-from-original.csv` holds results from the database function used at Hack Western. Don't regenerate it from this code.

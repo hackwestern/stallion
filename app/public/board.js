@@ -1,4 +1,4 @@
-import { $, action, api, countdown, el, poll, roundText, syncClock, toast } from "./common.js";
+import { $, action, api, countdown, el, place, poll, roundText, syncClock, toast } from "./common.js";
 
 const NOW = { here: ["Judge is here", "good"], due: ["Judge on the way", ""], done: ["Judged this round", "good"], reported: ["Organizers know", "warm"] };
 let shown = "";
@@ -8,11 +8,11 @@ function render(s) {
   document.title = `${s.event} judging`;
   const list = el("ul", { class: "list" });
   const fill = () => {
-    const found = s.teams.filter((t) => `${t.tableNo} ${t.name}`.toLowerCase().includes(search.toLowerCase()));
+    const found = s.teams.filter((t) => `${t.tableNo} ${t.name} ${t.room ?? ""}`.toLowerCase().includes(search.toLowerCase()));
     list.replaceChildren(...found.map((t) => {
       const [label, tone] = NOW[t.now] ?? [t.nextRound && s.phase !== "finished" ? `Next judge in round ${t.nextRound}` : "", "plain"];
       return el("li", {},
-        el("span", {}, el("strong", { text: `${t.tableNo}. ` }), t.name),
+        el("span", {}, el("strong", { text: `${t.tableNo}. ` }), t.name, t.room && el("span", { class: "soft small block", text: place(t) })),
         el("span", { class: "row" },
           t.now === "due" && s.canReport && action("No judge?", async () => {
             await api("/board/missing", { team: t.id });

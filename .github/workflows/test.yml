@@ -1,0 +1,32 @@
+name: Test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t stallion .
+      - name: Keeps the event after a restart
+        run: |
+          start() { docker run -d --name "$1" -p 3000:3000 -v data:/data -e STALLION_PASSWORD=only-for-this-test stallion; }
+          ready() { curl -sf --retry 20 --retry-all-errors --retry-delay 1 localhost:3000/healthz; }
+          start one && ready
+          curl -sf -c jar -H 'Content-Type: application/json' -d '{"password":"only-for-this-test"}' localhost:3000/api/organizer/login
+          curl -sf -b jar -H 'Content-Type: application/json' -d '{"name":"Still here"}' localhost:3000/api/organizer/settings
+          docker kill one
+          docker rm one
+          start two && ready
+          curl -sf localhost:3000/api/board | grep 'Still here'

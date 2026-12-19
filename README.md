@@ -1,13 +1,13 @@
 # Stallion
 
-Hackathon judging that runs on time. Know exactly when it will end. Plan which team each judge visits, then correct the scores for strict and generous judges. There is no server, database or account to set up.
+Hackathon judging that runs on time. Know exactly when it will end. Plan which team each judge visits, then correct the scores for strict and generous judges. **[Try the live demo](https://hackwestern.github.io/stallion/demo/)**: run a pretend hackathon as the organizer, a judge and a team.
 
 This is the scheduling and scoring from [Hack Western](https://hackwestern.com), pulled out of our website so other hackathons can use it.
 
 There are two ways to use it:
 
 - **[Plan and rank in your browser](#use-it-in-your-browser)** with spreadsheets. Nothing to install.
-- **[Run the live app](docs/app.md)**, where judges score on their phones and organizers run timed rounds. It's new and hasn't run a real event yet, so rehearse with it first.
+- **[Run the live app](docs/app.md)**, where judges score on their phones, organizers run timed rounds and prizes can have their own judges. It's new and hasn't run a real event yet, so rehearse with it first.
 
 ## Use it in your browser
 
@@ -69,10 +69,10 @@ Each judge is compared with the other judges who scored the same teams. A judge 
 - **Final** rescales that so an average team gets 5 and the top 10% all get 10. Three scores can't reliably separate the very best teams, so look at those projects again yourselves.
 - **Super likes** break ties in Final. Teams that are still level share a rank.
 
-## Limits
+## Limits of the browser tool
 
 - It needs at least as many teams as judges.
-- It doesn't handle no-shows during the event. If a judge or team drops out, move those visits by hand or leave the scores blank. The scoring copes with missing visits as long as shared teams still link all the judges.
+- It doesn't handle no-shows or prizes with their own judges. The [live app](docs/app.md) does. If a judge or team drops out, move those visits by hand or leave the scores blank. The scoring copes with missing visits as long as shared teams still link all the judges.
 - If all three of a team's judges are strict and share few other teams, the correction is weaker.
 
 ## Use it in your own app
@@ -95,7 +95,11 @@ const { teams: ranking, judges: offsets } = scoreTeams([
 ]);
 ```
 
-It has no dependencies and runs in Node.js or the browser. You bring the screens judges use and the place scores are stored. If you want a complete judging app to host yourself, look at [Gavel](https://github.com/anishathalye/gavel) or [Jury](https://github.com/hackutd/jury), which rank projects by comparing them.
+It has no dependencies and runs in Node.js or the browser. You bring the screens judges use and the place scores are stored. If you want those too, host the [live app](docs/app.md).
+
+## Other judging tools
+
+[Gavel](https://github.com/anishathalye/gavel) and [Jury](https://github.com/hackutd/jury) rank projects by comparing them with each other, and both have run at real events. Pick one of those if you'd rather not have judges give scores. Stallion plans every route in advance, so you know when judging will end.
 
 Run the tests with `npm test`. One of them checks the results against the database function we used at the event.
 

@@ -1,4 +1,5 @@
 import { $, action, api, countdown, el, poll, roundText, syncClock, toast } from "./common.js";
+import { qrCode } from "./qr.js";
 
 let state = null;
 let shown = "";
@@ -43,6 +44,7 @@ function settingsCard() {
     el("label", {}, "Event name", input("name", s.name, { maxlength: "80" })),
     el("div", { class: "fields" },
       el("label", {}, "Judges per team", input("visits", s.visits, { type: "number", min: "1", max: "10" })),
+      state.prizes.length > 0 && el("label", {}, "Judges per team for prizes", input("prizeVisits", s.prizeVisits, { type: "number", min: "2", max: "10" })),
       el("label", {}, "Minutes per round", input("roundMinutes", s.roundMinutes, { type: "number", min: "1", max: "60" })),
       el("label", {}, "Buffer, in seconds", input("bufferSeconds", s.bufferSeconds, { type: "number", min: "0", max: "600" }))),
     el("label", {}, "What judges score", el("small", { text: "One per line. Each gets 1 to 10." }), el("textarea", { name: "criteria", value: s.criteria.join("\n") })),
@@ -52,7 +54,7 @@ function settingsCard() {
     const data = Object.fromEntries(new FormData(form));
     try {
       await call("settings", {
-        name: data.name, visits: Number(data.visits), roundMinutes: Number(data.roundMinutes), bufferSeconds: Number(data.bufferSeconds),
+        name: data.name, visits: Number(data.visits), ...(data.prizeVisits && { prizeVisits: Number(data.prizeVisits) }), roundMinutes: Number(data.roundMinutes), bufferSeconds: Number(data.bufferSeconds),
         criteria: data.criteria.split("\n").map((c) => c.trim()).filter(Boolean),
       })();
       toast("Settings saved.");
@@ -77,15 +79,43 @@ function importCard(title, kind, hint, count) {
     }));
 }
 
+const judgeLink = (code) => new URL(`judge#${code}`, document.baseURI).href;
+
+/** Judges scan this with their phones and type their own name. */
+function joinCard() {
+  if (!state.joinCode) {
+    return state.phase !== "finished" && el("div", { class: "share" }, action("Let judges sign up with a QR code", call("joining", { on: true })));
+  }
+  const link = judgeLink(`join-${state.joinCode}`);
+  const squares = qrCode(link);
+  const picture = squares && el("canvas", { class: "qr", width: squares.length + 8, height: squares.length + 8, role: "img", "aria-label": "QR code for judges to sign up" });
+  if (picture) {
+    const pen = picture.getContext("2d");
+    pen.fillStyle = "#fff";
+    pen.fillRect(0, 0, picture.width, picture.height);
+    pen.fillStyle = "#000";
+    squares.forEach((row, y) => row.forEach((on, x) => on && pen.fillRect(x + 4, y + 4, 1, 1)));
+  }
+  return el("div", { class: "share stack" },
+    picture,
+    el("p", { class: "soft small", text: "Anyone with this code can sign up as a judge, so only show it to judges. Check the list, then close it." }),
+    el("div", { class: "row" }, action("Copy sign-up link", async () => {
+      await navigator.clipboard.writeText(link);
+      toast("Copied.");
+    }), action("Close sign-up", call("joining", { on: false }))));
+}
+
 function planCard() {
   const s = state.settings;
   const ready = state.teams.length > 0 && state.judges.length > 0;
   const length = state.total * s.roundMinutes;
+  const extra = state.total - state.mainRounds;
   return card("4. Routes",
     state.total === 0
       ? el("p", { class: "soft", text: ready ? "Work out who each judge visits, and how long it will take." : "Add teams and judges first." })
       : el("div", {}, el("p", { class: "team", text: `${plural(state.total, "round")}, ${length} minutes` }),
-        el("p", { class: "soft", text: `Start now and you're done by ${finishTime()}. Two judges are never at the same team.` })),
+        el("p", { class: "soft", text: `Start now and you're done by ${finishTime()}. Two judges are never at the same team.` }),
+        extra > 0 && el("p", { class: "soft", text: `${plural(extra, "round")} of that ${extra === 1 ? "is" : "are"} only for prizes. Add prize judges to make it shorter.` })),
     el("div", { class: "row" }, (() => {
       const button = action(state.total === 0 ? "Plan routes" : "Plan again", call("plan"), state.total === 0 ? "main" : "");
       button.disabled = !ready;
@@ -132,7 +162,7 @@ function gridCard() {
   const by = new Map(state.visits.map((v) => [`${v.judgeId}:${v.round}`, v]));
   return card("Who goes where", el("p", { class: "soft small", text: "Green is scored, blue is being judged, orange was missed." }), table(
     ["Judge", ...rounds.map((r) => el("th", { scope: "col", class: r === state.round ? "now" : "", text: `Round ${r}` }))],
-    state.judges.map((j) => [el("th", { scope: "row", text: j.name }), ...rounds.map((r) => {
+    state.judges.map((j) => [el("th", { scope: "row" }, j.name, j.prize && el("span", { class: "name soft", text: j.prize })), ...rounds.map((r) => {
       const v = by.get(`${j.id}:${r}`);
       return v ? el("td", { class: v.status, title: `${v.team}: ${v.status}` }, el("strong", { text: String(v.tableNo) }), el("span", { class: "name soft", text: v.team })) : el("td", { class: "soft", text: "Free" });
     })])));
@@ -147,28 +177,39 @@ function peopleCards() {
     }));
   };
   const judging = state.phase !== "setup";
+  const hasPrizes = state.prizes.length > 0;
+  const hasRooms = state.teams.some((t) => t.room);
+  const prizePicker = (j) => {
+    if (state.phase === "finished" || (judging && state.visits.some((v) => v.judgeId === j.id))) return j.prize ?? "Main";
+    const options = [...new Set([...state.prizes, j.prize].filter(Boolean))];
+    const select = el("select", { "aria-label": `What ${j.name} judges` }, el("option", { value: "", text: "Main" }), options.map((p) => el("option", { value: p, text: p })));
+    select.value = j.prize ?? "";
+    select.onchange = () => call("prize", { id: j.id, prize: select.value || null })().catch((error) => toast(error.message));
+    return select;
+  };
   return el("div", { class: "two" },
-    card("Judges", el("p", { class: "soft small", text: "Send each judge their link. It signs them in." }), table(["Name", "Code", "", ""], state.judges.map((j) => [
-      el("span", { text: j.name }), el("code", { text: j.code }),
+    card("Judges", joinCard(), el("p", { class: "soft small", text: "Send each judge their link. It signs them in." }), state.judges.length > 0 && table(["Name", ...(hasPrizes ? ["Judges"] : []), "Code", "", ""], state.judges.map((j) => [
+      el("span", { text: j.name }), ...(hasPrizes ? [prizePicker(j)] : []), el("code", { text: j.code }),
       action("Copy link", async () => {
-        await navigator.clipboard.writeText(`${location.origin}/judge#${j.code}`);
+        await navigator.clipboard.writeText(judgeLink(j.code));
         toast(`Copied ${j.name}'s link.`);
-      }, "small"),
+      }, "small share"),
       el("span", { class: "row" },
         j.submitted && action("Let them edit", call("unlock", { id: j.id }), "small"),
         action(j.noShow ? "Mark here" : "Not here", call("no-show", { id: j.id, value: !j.noShow }), "small"),
         action("New code", async () => confirm(`Give ${j.name} a new code? Their old link stops working.`) && call("new-code", { id: j.id })(), "small")),
     ])), add("Another judge's name", "add-judge")),
-    card("Teams", table(["Table", "Name", ...(judging ? ["Scores"] : []), ""], state.teams.map((t) => [
-      String(t.tableNo), el("span", { text: t.name }), ...(judging ? [`${t.scored} of ${state.settings.visits}`] : []),
+    state.teams.length > 0 && card("Teams", table(["Table", ...(hasRooms ? ["Room"] : []), "Name", ...(judging ? ["Scores"] : []), ""], state.teams.map((t) => [
+      String(t.tableNo), ...(hasRooms ? [t.room ?? ""] : []), el("span", { text: t.name }), ...(judging ? [`${t.scored} of ${state.settings.visits}`] : []),
       action(t.absent ? "Mark here" : "Not here", call("absent", { id: t.id, value: !t.absent }), "small"),
     ])), add("Another team's name", "add-team")));
 }
 
 function resultsCard() {
-  const show = results && (results.warning ? el("p", { class: "alert", text: `Can't rank yet. ${results.warning}` }) : table(
+  const ranking = ({ teams, warning }) => (warning ? el("p", { class: "alert", text: `Can't rank yet. ${warning}` }) : table(
     ["Rank", "Team", "Final", "Super Likes", "Corrected", "Average", "Judges"],
-    results.teams.map((t) => [String(t.rank), el("span", { text: t.team }), t.final.toFixed(2), String(t.superLikes), t.corrected.toFixed(2), t.average.toFixed(2), String(t.judges)])));
+    teams.map((t) => [String(t.rank), el("span", { text: t.team }), t.final.toFixed(2), String(t.superLikes), t.corrected.toFixed(2), t.average.toFixed(2), String(t.judges)])));
+  const show = results && [ranking(results), results.prizes.map((p) => [el("h3", { text: p.prize }), ranking(p)])].flat(2);
   return card("Results",
     el("p", { class: "soft", text: "Scores are corrected for strict and generous judges. The top 10% are level at 10 on purpose, so look at those projects again before you pick winners." }),
     el("div", { class: "row" },
@@ -176,7 +217,7 @@ function resultsCard() {
         results = await api("/organizer/results");
         draw(true);
       }),
-      ...[["Results", "results.csv"], ["All scores", "scores.csv"], ["Judge offsets", "judges.csv"]].map(([label, file]) => el("a", { class: "button", href: `/api/organizer/${file}`, download: file, text: `Download ${label.toLowerCase()}` }))),
+      ...[["Results", "results.csv"], ["All scores", "scores.csv"], ["Judge offsets", "judges.csv"], ...(state.judges.some((j) => j.prize) ? [["Prize results", "prizes.csv"]] : [])].map(([label, file]) => el("a", { class: "button", href: `/api/organizer/${file}`, download: file, text: `Download ${label.toLowerCase()}` }))),
     show);
 }
 
@@ -185,7 +226,7 @@ function draw(force = false) {
   const key = JSON.stringify(rest);
   if (!force && key === shown) return syncClock(state);
   // Don't redraw under someone who is typing.
-  if (!force && ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) return syncClock(state);
+  if (!force && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return syncClock(state);
   shown = key;
   document.title = `${state.event} judging`;
   // Redrawing must not lose what someone typed but hasn't saved yet.
@@ -198,12 +239,12 @@ function draw(force = false) {
     el("header", { class: "row between" }, el("h1", { text: state.event }), action("Sign out", async () => {
       await api("/logout", {});
       signIn();
-    }, "small")),
+    }, "small sign")),
     setup ? [settingsCard(), el("div", { class: "two" },
       importCard("2. Teams", "team", "A Devpost export, or one team per line in walking order", state.teams.length),
-      importCard("3. Judges", "judge", "One judge per line", state.judges.length)), planCard()] : controlCard(),
+      importCard("3. Judges", "judge", "One judge per line, or let them sign up below", state.judges.length)), planCard()] : controlCard(),
     state.total > 0 && gridCard(),
-    state.judges.length + state.teams.length > 0 && peopleCards(),
+    peopleCards(),
     !setup && resultsCard()));
   for (const n of fields()) if (typed.has(label(n))) n.value = typed.get(label(n));
   document.querySelectorAll(".scroll").forEach((n, i) => scrolls[i] && n.scrollTo(...scrolls[i]));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { openEvent, readTeams } from "../app/event.js";
+import { openEvent, readTeams, Refused } from "../app/event.js";
 import { createApp } from "../app/server.js";
 
 const MIN = 60_000;
@@ -138,17 +138,116 @@ test("setup locks once judging starts, and changing lists clears the old plan", 
 });
 
 test("reads a Devpost export: skips drafts, keeps links, numbers repeated titles", () => {
-  const { teams, drafts } = readTeams(`Project Title,Submission Url,Project Status
-"Rent, Split",https://devpost.com/software/rent,Submitted (Gallery/Visible)
+  const { teams, drafts } = readTeams(`Project Title,Submission Url,Project Status,Opt-In Prizes
+"Rent, Split",https://devpost.com/software/rent,Submitted (Gallery/Visible),"Best Health Hack, Best Design"
 Half Done,https://devpost.com/software/half,Draft
 Maps,javascript:alert(1),Submitted (Gallery/Visible)
 Maps,https://devpost.com/software/maps-2,Submitted (Gallery/Visible)`);
   assert.equal(drafts, 1);
   assert.deepEqual(teams, [
-    { name: "Rent, Split", url: "https://devpost.com/software/rent" },
-    { name: "Maps", url: null },
-    { name: "Maps (2)", url: "https://devpost.com/software/maps-2" },
+    { name: "Rent, Split", url: "https://devpost.com/software/rent", room: null, prizes: ["Best Health Hack", "Best Design"] },
+    { name: "Maps", url: null, room: null, prizes: [] },
+    { name: "Maps (2)", url: "https://devpost.com/software/maps-2", room: null, prizes: [] },
   ]);
+});
+
+/** Every third team enters Health, every fourth enters Design, and each prize has its own judges. */
+function withPrizes({ teams = 24, judges = 8, health = 2, design = 1, options = {} } = {}) {
+  const e = openEvent(":memory:");
+  e.configure({ criteria: ["Idea"], ...options });
+  e.importTeams("team,room,prizes\n" + Array.from({ length: teams }, (_, i) =>
+    `Team ${i + 1},${i < teams / 2 ? "Atrium" : "Gym"},"${[i % 3 === 0 && "Health", i % 4 === 0 && "Design"].filter(Boolean).join(", ")}"`).join("\n"));
+  e.importJudges("judge,prize\n" + [...Array(judges).keys()].map((i) => `Judge ${i + 1},`).join("\n")
+    + "\n" + [...Array(health).keys()].map((i) => `Health ${i + 1},Health`).join("\n") + "\n" + [...Array(design).keys()].map((i) => `Design ${i + 1},Design`).join("\n"));
+  e.plan();
+  return e;
+}
+
+test("prize judges see only their prize, and no team has two judges at once", () => {
+  for (const teams of [12, 24, 61]) for (const judges of [3, 8, 11]) for (const health of [1, 2, 3, 5]) {
+    const e = withPrizes({ teams, judges, health });
+    const { visits, judges: people, mainRounds, total } = e.adminView();
+    const prizeOf = new Map(people.map((j) => [j.id, j.prize]));
+    const count = (prize) => {
+      const seen = new Map();
+      for (const v of visits) if (prizeOf.get(v.judgeId) === prize) seen.set(v.team, (seen.get(v.team) ?? 0) + 1);
+      return seen;
+    };
+    const label = `${teams} teams, ${judges} judges, ${health} health`;
+    assert.deepEqual([count(null).size, new Set(count(null).values())], [teams, new Set([3])], label);
+    assert.deepEqual([count("Health").size, new Set(count("Health").values())], [Math.ceil(teams / 3), new Set([Math.min(2, health)])], label);
+    assert.equal(count("Design").size, Math.ceil(teams / 4), label);
+    assert.equal(new Set(visits.map((v) => `${v.round} ${v.team}`)).size, visits.length, label);
+    assert.ok(total >= mainRounds, label);
+  }
+});
+
+test("prizes are ranked on their own scores, also after catch-up rounds", () => {
+  for (let seed = 1; seed <= 30; seed++) {
+    let x = seed;
+    const chance = (p) => (x = (x * 48271) % 2147483647) / 2147483647 < p;
+    const e = withPrizes({ health: 1 + (seed % 3) });
+    const play = () => {
+      e.startRound();
+      const { visits, judges, round } = e.adminView();
+      for (const v of visits.filter((w) => w.round === round)) {
+        if (chance(0.2)) continue;
+        // Prize judges like low numbers, main judges like high ones.
+        const n = Number(v.team.split(" ")[1]) / 3;
+        e.saveScore(v.judgeId, v.id, { ratings: [Math.round(judges.find((j) => j.id === v.judgeId).prize ? 10 - n : 1 + n)] });
+      }
+      e.endRound();
+    };
+    while (e.adminView().round < e.adminView().total) play();
+    for (let i = 0; i < 10 && e.catchUp().added > 0; i++) while (e.adminView().round < e.adminView().total) play();
+    const results = e.results();
+    assert.equal(results.warning, null);
+    assert.equal(results.teams.length, 24, `seed ${seed}`);
+    const health = results.prizes.find((p) => p.prize === "Health");
+    assert.equal(health.warning, null, `seed ${seed}`);
+    assert.equal(health.teams.length, 8, `seed ${seed}`);
+    assert.equal(health.teams[0].team, "Team 1");
+    assert.notEqual(results.teams[0].team, "Team 1");
+  }
+});
+
+test("a prize judge can join late, but nobody can switch prize once they have a route", () => {
+  const e = withPrizes({ design: 1 });
+  e.startRound();
+  const [first] = e.adminView().judges;
+  assert.throws(() => e.setPrize(first.id, "Design"), /already has a route/);
+  e.addJudge("Late");
+  const late = e.adminView().judges.find((j) => j.name === "Late");
+  assert.throws(() => e.setPrize(late.id, "Made up"), /No team entered/);
+  e.setPrize(late.id, "Design");
+  assert.equal(e.adminView().judges.find((j) => j.name === "Late").prize, "Design");
+});
+
+test("planning problems tell the organizer what to fix", () => {
+  const { e } = setup({ teams: 4, judges: 4 });
+  e.importJudges(lines("Judge", 5));
+  assert.throws(() => e.plan(), (error) => error instanceof Refused && /more judges/.test(error.message));
+  assert.throws(() => e.importJudges("Ana\nAna"), (error) => error instanceof Refused && /twice/.test(error.message));
+});
+
+test("judges can sign up only while it's open, and can't take someone else's name", () => {
+  const { e } = setup();
+  assert.equal(e.join("", "Zed"), null);
+  assert.equal(e.join("null", "Zed"), null);
+  e.setJoining(true);
+  const { joinCode } = e.adminView();
+  assert.equal(e.join("WRONG", "Zed"), null);
+  const token = e.join(joinCode, " Zed ");
+  assert.equal(e.judgeView(e.whoIs(token).judgeId).judge.name, "Zed");
+  assert.equal(e.adminView().total, 0, "the old routes left them out");
+  assert.throws(() => e.join(joinCode, "Zed"), /taken/);
+  assert.throws(() => e.join(joinCode, "  "), /Your name/);
+  e.plan();
+  assert.equal(e.adminView().joinCode, null, "planning closes it");
+  assert.equal(e.join(joinCode, "Late"), null);
+  e.setJoining(true);
+  assert.notEqual(e.adminView().joinCode, joinCode);
+  assert.ok(!JSON.stringify([e.boardView(), e.judgeView(e.whoIs(token).judgeId)]).includes(e.adminView().joinCode));
 });
 
 test("over HTTP: every private route is closed to the wrong people", async (t) => {
@@ -167,8 +266,8 @@ test("over HTTP: every private route is closed to the wrong people", async (t) =
   assert.match(loggedIn.headers.get("set-cookie"), /HttpOnly; SameSite=Strict/);
   const boss = cookieOf(loggedIn);
 
-  const organizerRoutes = [["GET", ""], ["GET", "/results"], ["GET", "/results.csv"], ["GET", "/scores.csv"], ["GET", "/judges.csv"],
-    ...["settings", "teams", "judges", "plan", "add-team", "add-judge", "absent", "no-show", "new-code", "unlock", "start", "pause", "resume", "add-minute", "end", "catch-up", "finish", "reopen"].map((p) => ["POST", `/${p}`])];
+  const organizerRoutes = [["GET", ""], ["GET", "/results"], ["GET", "/results.csv"], ["GET", "/scores.csv"], ["GET", "/judges.csv"], ["GET", "/prizes.csv"],
+    ...["settings", "teams", "judges", "plan", "add-team", "add-judge", "prize", "joining", "absent", "no-show", "new-code", "unlock", "start", "pause", "resume", "add-minute", "end", "catch-up", "finish", "reopen"].map((p) => ["POST", `/${p}`])];
   for (const [method, path] of organizerRoutes) {
     for (const cookie of [undefined, judge, "stallion=made-up"]) {
       assert.equal((await call(method, `/api/organizer${path}`, { cookie })).status, 401, `${method} ${path}`);

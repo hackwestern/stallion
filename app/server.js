@@ -4,12 +4,12 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { judgeRows, resultRows, toCsv } from "../src/index.js";
 import { openEvent, Refused } from "./event.js";
+import { routes } from "./routes.js";
 
 const PAGES = {
   "/": "board.html", "/judge": "judge.html", "/organizer": "organizer.html",
-  "/app.css": "app.css", "/common.js": "common.js", "/board.js": "board.js", "/judge.js": "judge.js", "/organizer.js": "organizer.js",
+  "/app.css": "app.css", "/common.js": "common.js", "/qr.js": "qr.js", "/board.js": "board.js", "/judge.js": "judge.js", "/organizer.js": "organizer.js",
 };
 const TYPES = { html: "text/html", css: "text/css", js: "text/javascript" };
 const HEADERS = {
@@ -58,50 +58,18 @@ export function createApp(event, { password, trustProxy = false, now = Date.now 
     res.setHeader("Set-Cookie", `stallion=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=259200${secure ? "; Secure" : ""}`);
   };
 
+  const shared = routes(event);
   const anyone = {
-    "GET /api/board": () => event.boardView(),
-    "POST /api/board/missing": ({ body }) => event.reportMissing(id(body.team)),
+    ...shared.anyone,
     "POST /api/judge/login": ({ req, res, body }) => signIn(req, res, () => event.loginJudge(body.code), "That code didn't work. Check it with an organizer."),
     "POST /api/organizer/login": ({ req, res, body }) =>
       signIn(req, res, () => (timingSafeEqual(digest(body.password), digest(password)) ? event.loginOrganizer() : null), "Wrong password."),
+    "POST /api/judge/join": ({ req, res, body }) => signIn(req, res, () => event.join(body.code, body.name), "That sign-up link has closed. Ask an organizer for a new one."),
     "POST /api/logout": ({ res, token }) => {
       event.logout(token);
       res.setHeader("Set-Cookie", "stallion=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
     },
   };
-  const judge = {
-    "GET /api/judge": ({ judgeId }) => event.judgeView(judgeId),
-    "POST /api/judge/start": ({ judgeId, body }) => event.startVisit(judgeId, id(body.visit)),
-    "POST /api/judge/score": ({ judgeId, body }) => event.saveScore(judgeId, id(body.visit), body),
-    "POST /api/judge/submit": ({ judgeId }) => event.submitScores(judgeId),
-  };
-  const csv = (name, text) => ({ csv: name, text });
-  const organizer = {
-    "GET /api/organizer": () => event.adminView(),
-    "GET /api/organizer/results": () => event.results(),
-    "GET /api/organizer/results.csv": () => csv("results.csv", toCsv(resultRows(event.results()))),
-    "GET /api/organizer/judges.csv": () => csv("judge-offsets.csv", toCsv(judgeRows(event.results()))),
-    "GET /api/organizer/scores.csv": () => csv("scores.csv", event.scoresCsv()),
-    "POST /api/organizer/settings": ({ body }) => event.configure(body),
-    "POST /api/organizer/teams": ({ body }) => event.importTeams(String(body.csv ?? "")),
-    "POST /api/organizer/judges": ({ body }) => event.importJudges(String(body.csv ?? "")),
-    "POST /api/organizer/plan": () => event.plan(),
-    "POST /api/organizer/add-team": ({ body }) => event.addTeam(body.name),
-    "POST /api/organizer/add-judge": ({ body }) => event.addJudge(body.name),
-    "POST /api/organizer/absent": ({ body }) => event.setAbsent(id(body.id), body.value === true),
-    "POST /api/organizer/no-show": ({ body }) => event.setNoShow(id(body.id), body.value === true),
-    "POST /api/organizer/new-code": ({ body }) => event.resetCode(id(body.id)),
-    "POST /api/organizer/unlock": ({ body }) => event.unlockJudge(id(body.id)),
-    "POST /api/organizer/start": () => event.startRound(),
-    "POST /api/organizer/pause": () => event.pause(),
-    "POST /api/organizer/resume": () => event.resume(),
-    "POST /api/organizer/add-minute": () => event.addMinute(),
-    "POST /api/organizer/end": () => event.endRound(),
-    "POST /api/organizer/catch-up": () => event.catchUp(),
-    "POST /api/organizer/finish": () => event.finish(),
-    "POST /api/organizer/reopen": () => event.reopen(),
-  };
-
   async function handle(req, res) {
     const { pathname } = new URL(req.url, "http://localhost");
     const file = Object.hasOwn(files, pathname) && files[pathname];
@@ -116,8 +84,8 @@ export function createApp(event, { password, trustProxy = false, now = Date.now 
     const who = event.whoIs(token);
     const pick = (routes) => Object.hasOwn(routes, route) && routes[route];
     let action = pick(anyone);
-    if (!action && (action = pick(judge)) && !who?.judgeId) throw new Http(401, "Sign in with your judge code.");
-    if (!action && (action = pick(organizer)) && who?.judgeId !== null) throw new Http(401, "Sign in as an organizer.");
+    if (!action && (action = pick(shared.judge)) && !who?.judgeId) throw new Http(401, "Sign in with your judge code.");
+    if (!action && (action = pick(shared.organizer)) && who?.judgeId !== null) throw new Http(401, "Sign in as an organizer.");
     if (!action) throw new Http(404, "Not found.");
 
     const body = req.method === "POST" ? await readBody(req) : {};
@@ -136,11 +104,6 @@ export function createApp(event, { password, trustProxy = false, now = Date.now 
       if (!res.headersSent) send(res, status, { error: status === 500 ? "Something went wrong. Try again." : error.message });
     });
   });
-}
-
-function id(value) {
-  if (!Number.isSafeInteger(value)) throw new Refused("That id isn't valid.");
-  return value;
 }
 
 function send(res, status, body) {

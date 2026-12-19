@@ -52,6 +52,9 @@ export function action(label, run, className = "") {
   return button;
 }
 
+/** "Table 12" with the room, if there is one. */
+export const place = (t) => `${t.room ? `${t.room}, table` : "Table"} ${t.tableNo}`;
+
 export const minutes = (ms) => {
   const s = Math.max(0, Math.ceil(ms / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;

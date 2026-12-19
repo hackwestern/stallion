@@ -1,4 +1,4 @@
-import { $, action, api, countdown, el, Offline, poll, roundText, syncClock, toast } from "./common.js";
+import { $, action, api, countdown, el, Offline, place, poll, roundText, syncClock, toast } from "./common.js";
 
 // Unsaved work lives on the phone, so a dropped connection or a closed tab never loses a score.
 const keep = (key) => ({ get: () => JSON.parse(localStorage.getItem(key) ?? "null"), set: (v) => localStorage.setItem(key, JSON.stringify(v)), clear: () => localStorage.removeItem(key) });
@@ -40,6 +40,25 @@ function signIn(message = "") {
   form.onsubmit = (event) => {
     event.preventDefault();
     login(code.value);
+  };
+  $("app").replaceChildren(form);
+}
+/** For judges who scanned the organizers' sign-up code. */
+function signUp(code, message = "", typed = "") {
+  const name = el("input", { name: "name", autocomplete: "name", maxlength: "80", value: typed, required: true });
+  const form = el("form", { class: "card stack" },
+    el("h1", { text: "Sign up to judge" }),
+    el("label", {}, "Your name", name),
+    message && el("p", { class: "red", text: message }),
+    el("button", { class: "main wide", text: "Sign up" }));
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    try {
+      await api("/judge/join", { code, name: name.value });
+      await refresh();
+    } catch (error) {
+      signUp(code, error.message, name.value);
+    }
   };
   $("app").replaceChildren(form);
 }
@@ -94,7 +113,7 @@ function scoreForm(v) {
     toast(waiting()[v.id] ? "Saved on this phone. It will send when you're back online." : "Saved.");
   };
   return el("section", { class: "card stack" },
-    el("div", { class: "row between" }, el("span", { class: "soft", text: `Table ${v.tableNo}` }), action("Back", () => ((editing = null), draw(true)), "small")),
+    el("div", { class: "row between" }, el("span", { class: "soft", text: place(v) }), action("Back", () => ((editing = null), draw(true)), "small")),
     el("p", { class: "team", text: v.team }),
     el("p", { class: "soft small", text: "5 is an average project. Most teams should land near it." }),
     sliders, heart,
@@ -106,15 +125,15 @@ function current() {
   const v = state.visits.find((x) => x.round === state.round);
   const next = state.visits.find((x) => x.round > state.round && !x.absent);
   const on = ["running", "paused"].includes(state.clock);
-  const upNext = next && el("p", { class: "soft", text: `Next: table ${next.tableNo}, round ${next.round}` });
+  const upNext = next && el("p", { class: "soft", text: `Next: ${place(next).replace(/^Table/, "table")}, round ${next.round}` });
   if (!on || !v || v.absent) {
     const reason = !on ? (state.round === 0 ? "Judging hasn't started yet." : next ? "Wait for the next round to start." : "That was your last team.") : v ? `${v.team} isn't here, so you're free this round.` : "You're free this round.";
     return el("section", { class: "card tight" }, el("p", { class: "team", text: reason }),
-      next && el("div", {}, el("p", { class: "soft", text: "Your next table" }), el("p", { class: "table-no", text: String(next.tableNo) }), el("p", { text: next.team })));
+      next && el("div", {}, el("p", { class: "soft", text: "Your next table" }), el("p", { class: "table-no", text: String(next.tableNo) }), el("p", { text: [next.team, next.room].filter(Boolean).join(", ") })));
   }
   const score = scoreOf(v);
   return el("section", { class: "card stack" },
-    el("div", {}, el("p", { class: "soft", text: "Your table" }), el("p", { class: "table-no", text: String(v.tableNo) }), el("p", { class: "team", text: v.team }),
+    el("div", {}, el("p", { class: "soft", text: v.room ? `Your table, in ${v.room}` : "Your table" }), el("p", { class: "table-no", text: String(v.tableNo) }), el("p", { class: "team", text: v.team }),
       v.url && el("a", { href: v.url, target: "_blank", rel: "noreferrer", text: "Project page" })),
     score ? el("p", { class: "pill good", text: `Scored ${average(score.ratings)}` })
       : action("Judge this team", async () => {
@@ -153,7 +172,7 @@ function draw(force = false) {
   const open = state.visits.find((v) => v.id === editing);
   if (!force && key === shown) return syncClock(state);
   const header = el("header", { class: "row between", id: "top" },
-    el("div", {}, el("p", { class: "soft", text: state.judge.name }), el("h1", { text: roundText(state) })),
+    el("div", {}, el("p", { class: "soft", text: [state.judge.name, state.judge.prize].filter(Boolean).join(", ") }), el("h1", { text: roundText(state) })),
     ["running", "paused"].includes(state.clock) && state.phase === "judging" && countdown(state));
   // While someone is scoring, only the clock changes. Their form stays put.
   if (!force && open && $("top") && $("form")) $("top").replaceWith(header);
@@ -165,7 +184,7 @@ function draw(force = false) {
       !open && action("Sign out", async () => {
         await api("/logout", {});
         signIn();
-      }, "small")));
+      }, "small sign")));
     if (force) scrollTo(0, 0);
   }
   shown = key;
@@ -188,9 +207,10 @@ async function refresh() {
 }
 
 // A link like /judge#ABCD2345 signs in by itself. The part after # is never sent in the address.
-const code = location.hash.slice(1);
-if (code) {
-  history.replaceState(null, "", "/judge");
-  await login(code);
-}
+// A sign-up link looks like /judge#join-ABCD2345.
+const [, joining, code] = /^#(join-)?(.+)$/.exec(location.hash) ?? [];
+if (code) history.replaceState(null, "", "/judge");
+if (code && !joining) await login(code);
+// Someone who already signed up and scans again goes back to their own teams.
+if (joining && !(await api("/judge").catch(() => null))) signUp(code);
 poll(3000, refresh);

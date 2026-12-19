@@ -18,7 +18,10 @@ a { color: #0a5cad; }
 .alert { padding: 0.75rem 1rem; background: #fdeee6; border-radius: 0.75rem; }
 label { display: grid; gap: 0.25rem; font-weight: 600; }
 label small { font-weight: 400; color: var(--soft); }
-input, textarea { width: 100%; min-height: 2.75rem; padding: 0.55rem 0.75rem; font: inherit; font-weight: 400; color: inherit; background: #fff; border: 1px solid var(--edge); border-radius: 0.5rem; }
+input, textarea, select { width: 100%; min-height: 2.75rem; padding: 0.55rem 0.75rem; font: inherit; font-weight: 400; color: inherit; background: #fff; border: 1px solid var(--edge); border-radius: 0.5rem; }
+select { width: auto; max-width: 12rem; }
+.qr { width: min(100%, 18rem); image-rendering: pixelated; }
+.block { display: block; }
 textarea { min-height: 8rem; resize: vertical; }
 button, .button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; padding: 0 1rem; font: inherit; font-weight: 600; text-decoration: none; color: var(--ink); background: #fff; border: 1px solid var(--edge); border-radius: 0.5rem; cursor: pointer; }
 button.main { color: #fff; background: var(--blue); border-color: var(--blue); }
@@ -49,7 +52,7 @@ button:disabled { opacity: 0.5; cursor: default; transform: none; }
 table { width: 100%; border-collapse: collapse; font-size: 0.875rem; white-space: nowrap; }
 th, td { padding: 0.5rem 0.75rem; text-align: left; border-bottom: 1px solid var(--line); }
 thead th { position: sticky; top: 0; z-index: 1; background: var(--bg); }
-td .name { display: block; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; }
+td .name, th .name { display: block; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; }
 td.scored { background: #e2f4e6; } td.judging { background: var(--pale); } td.missed, td.missing { background: #fbdac4; } td.absent { color: var(--soft); text-decoration: line-through; }
 th.now { color: #0a5cad; background: var(--pale); }
 details summary { cursor: pointer; font-weight: 600; }

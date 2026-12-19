@@ -1,0 +1,21 @@
+# Used by the Deploy to Render button in docs/app.md.
+services:
+  - type: web
+    name: stallion
+    runtime: node
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /healthz
+    numInstances: 1
+    autoDeployTrigger: "off"
+    envVars:
+      - key: STALLION_PASSWORD
+        sync: false # Render asks for this when you deploy
+      - key: STALLION_DATA
+        value: /var/data
+      - key: TRUST_PROXY
+        value: "1"
+    disk: # scores live here, so they survive restarts
+      name: stallion-data
+      mountPath: /var/data
+      sizeGB: 1
