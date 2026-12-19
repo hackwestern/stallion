@@ -121,7 +121,7 @@ function scoreForm(v) {
     const left = state.criteria.filter((_, i) => value.ratings[i] === null);
     if (left.length > 0) throw new Error(`Still to score: ${left.join(", ")}.`);
     // Always later than the score it replaces, even if this phone's clock is slow.
-    const editedAt = Math.max(Date.now(), (scoreOf(v)?.editedAt ?? 0) + 1);
+    const editedAt = Math.max(Date.now(), (queued(v)?.score.editedAt ?? 0) + 1, (v.score?.editedAt ?? 0) + 1);
     outbox.set({ ...waiting(), [`${state.phone}-${v.id}`]: { phone: state.phone, visit: v.id, score: { ...value, editedAt } } });
     saved.clear();
     editing = null;

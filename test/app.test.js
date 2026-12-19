@@ -30,7 +30,7 @@ test("a whole event, with a missed team picked up in a catch-up round", () => {
   while (e.adminView().round < e.adminView().total) playRound((v) => v.id === missed.id);
   assert.equal(e.adminView().visits.find((v) => v.id === missed.id).status, "missed");
 
-  assert.deepEqual(e.catchUp(), { added: 1, waiting: 0, unfilled: 0 });
+  assert.deepEqual(e.catchUp(), { added: 1, reopened: [], waiting: 0, unfilled: 0 });
   e.startRound();
   const again = e.adminView().visits.find((v) => v.round === 7);
   assert.equal(again.team, missed.team);
@@ -246,7 +246,7 @@ test("judging can't finish quietly with teams unscored", () => {
   while (e.adminView().round < e.adminView().total) {
     playRound((v) => v.team === "Team 1" && (e.startVisit(v.judgeId, v.id), true));
   }
-  assert.deepEqual(e.catchUp(), { added: 0, waiting: 3, unfilled: 0 });
+  assert.deepEqual(e.catchUp(), { added: 0, reopened: [], waiting: 3, unfilled: 0 });
   assert.equal(e.adminView().owed.length, 3);
   assert.deepEqual(e.adminView().short, [{ prize: null, team: "Team 1", has: 0, need: 3 }]);
   assert.throws(() => e.finish(), /1 team doesn't have enough scores/);
@@ -293,6 +293,66 @@ test("a replacement judge also sees a team the first judge scored, so a prize ca
   const health = e.results().prizes.find((p) => p.prize === "Health");
   assert.equal(health.warning, null);
   assert.equal(health.teams.length, 4);
+});
+
+test("a new judge can link two prize judges who both left", () => {
+  for (const teams of [6, 12, 18]) {
+    const e = withPrizes({ teams, judges: 6, health: 2, design: 1 });
+    const pair = e.adminView().judges.filter((j) => j.prize === "Health").map((j) => j.id);
+    const mine = new Map(); // each Health team is scored by only one of the two
+    const play = () => {
+      e.startRound();
+      for (const v of e.adminView().visits) {
+        if (v.round !== e.adminView().round) continue;
+        if (pair.includes(v.judgeId)) {
+          const number = (Number(v.team.split(" ")[1]) - 1) / 3;
+          if (pair[number % 2] !== v.judgeId) continue;
+          mine.set(v.team, v.judgeId);
+        }
+        e.saveScore(v.judgeId, v.id, { ratings: [5] });
+      }
+      e.endRound();
+    };
+    while (e.adminView().round < e.adminView().total) play();
+    assert.equal(new Set(mine.values()).size, 2);
+    for (const id of pair) e.setNoShow(id, true);
+    assert.deepEqual(e.adminView().unlinked, ["Health"]);
+    assert.throws(() => e.finish(), /Can't rank Health|enough scores/);
+    e.addJudge("New");
+    e.setPrize(e.adminView().judges.find((j) => j.name === "New").id, "Health");
+    e.catchUp();
+    while (e.adminView().round < e.adminView().total) play();
+    e.finish();
+    assert.equal(e.results().prizes.find((p) => p.prize === "Health").warning, null);
+  }
+});
+
+test("judges who already submitted are called back for catch-up", () => {
+  const { e, playRound } = setup({ teams: 12, judges: 5 });
+  const gone = e.adminView().judges[0].id;
+  while (e.adminView().round < e.adminView().total) playRound((v) => v.judgeId === gone);
+  e.setNoShow(gone, true);
+  for (const j of e.adminView().judges) if (j.id !== gone) e.submitScores(j.id);
+  const { added, reopened, unfilled } = e.catchUp();
+  assert.ok(added > 0 && reopened.length > 0);
+  assert.equal(unfilled, 0);
+  while (e.adminView().round < e.adminView().total) playRound();
+  e.finish();
+});
+
+test("catch-up can be planned again after an early score, even if that judge is removed", () => {
+  for (const removed of [false, true]) {
+    const { e, playRound, score } = setup({ teams: 8, judges: 5 });
+    let n = 0;
+    while (e.adminView().round < e.adminView().total) playRound(() => n++ % 4 === 0);
+    e.catchUp();
+    const early = e.adminView().visits.find((v) => v.round > e.adminView().round);
+    score(early);
+    if (removed) e.setRemoved(early.judgeId, true);
+    e.catchUp();
+    while (e.adminView().round < e.adminView().total) playRound((v) => removed && v.judgeId === early.judgeId);
+    e.finish();
+  }
 });
 
 test("one judge per team is refused, and teams can report in short rounds", () => {

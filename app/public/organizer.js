@@ -140,6 +140,7 @@ function controlCard() {
   const names = (list) => `${list.slice(0, 6).join(", ")}${list.length > 6 ? ` and ${list.length - 6} more` : ""}`;
   const owed = last && !on ? state.owed : [];
   const short = last && !on ? state.short : [];
+  const unlinked = last && !on ? state.unlinked : [];
   const buttons = state.phase === "finished" ? [action("Reopen judging", call("reopen"))] : [
     !on && !last && action(`Start round ${state.round + 1}`, call("start", round), "main"),
     state.clock === "running" && action("Pause", call("pause", round)),
@@ -147,13 +148,13 @@ function controlCard() {
     on && action("Add 1 minute", call("add-minute", round)),
     on && action("End round", async () => confirm("End this round for everyone?") && call("end", round)()),
     !on && last && action("Plan catch-up rounds", async () => {
-      const { added, waiting, unfilled } = await call("catch-up", round)();
-      toast(added ? `Added ${plural(added, "visit")}.${unfilled ? ` ${plural(unfilled, "team")} will still be short.` : ""}` : unfilled ? "No free judge is left for those teams." : waiting ? "Every team was visited. Some scores still have to be saved." : "Every team has enough scores.");
-    }, short.length > owed.length ? "main" : ""),
+      const { added, waiting, unfilled, reopened } = await call("catch-up", round)();
+      toast(added ? `Added ${plural(added, "visit")}.${unfilled ? ` ${plural(unfilled, "team")} will still be short.` : ""}${reopened.length > 0 ? ` ${names(reopened)} had already submitted, so tell them.` : ""}` : unfilled ? "No free judge is left for those teams." : waiting ? "Every team was visited. Some scores still have to be saved." : "Every team has enough scores.");
+    }, short.length > owed.length || unlinked.length > 0 ? "main" : ""),
     !on && last && action("Finish judging", async () => {
-      const missing = short.length > 0 ? `${plural(short.length, "team doesn't", "teams don't")} have enough scores: ${names(short.map((t) => t.team))}.\n\nFinish anyway?` : "Finish judging?";
-      if (confirm(`${missing} Judges won't be able to change scores.`)) await call("finish", { ...round, anyway: short.length > 0 })();
-    }, short.length > 0 ? "" : "main"),
+      const missing = short.length > 0 ? `${plural(short.length, "team doesn't", "teams don't")} have enough scores: ${names(short.map((t) => t.team))}.\n\nFinish anyway?` : unlinked.length > 0 ? `${names(unlinked)} can't be ranked yet.\n\nFinish anyway?` : "Finish judging?";
+      if (confirm(`${missing} Judges won't be able to change scores.`)) await call("finish", { ...round, anyway: short.length + unlinked.length > 0 })();
+    }, short.length + unlinked.length > 0 ? "" : "main"),
   ];
   return el("section", { class: "card stack" },
     el("div", { class: "row between" },
@@ -162,6 +163,7 @@ function controlCard() {
     state.phase === "judging" && el("p", { text: `${done} of ${here.length} teams scored this round` }),
     owed.length > 0 && el("p", { class: "alert", text: `Waiting for scores: ${names(owed.map((o) => `${o.judge} for ${o.team}`))}. Ask them to save. If they've left, mark them "Not here", then plan catch-up rounds.` }),
     short.length > owed.length && el("p", { class: "alert", text: `Too few scores: ${names(short.map((t) => `${t.team} has ${t.has} of ${t.need}${t.prize ? ` for ${t.prize}` : ""}`))}.` }),
+    unlinked.length > 0 && el("p", { class: "alert", text: `Can't rank ${names(unlinked)} yet, because some judges share no teams with the rest. Plan catch-up rounds to fix it.` }),
     !last && open > 0 && el("p", { class: "alert", text: `${plural(open, "visit")} missed so far. Catch-up rounds after the last round will cover ${open === 1 ? "it" : "them"}.` }),
     el("div", { class: "row" }, buttons));
 }
@@ -236,14 +238,16 @@ function draw(force = false) {
   const { leftMs, ...rest } = state;
   const key = JSON.stringify(rest);
   if (!force && key === shown) return syncClock(state);
-  // Don't redraw under someone who is typing.
-  if (!force && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return syncClock(state);
+  // Don't close a menu or file picker someone has open.
+  const focused = document.activeElement;
+  if (!force && (focused?.tagName === "SELECT" || focused?.type === "file")) return syncClock(state);
   shown = key;
   document.title = `${state.event} judging`;
   // Redrawing must not lose what someone typed but hasn't saved yet.
   const fields = () => [...$("app").querySelectorAll("input:not([type=file]):not([type=password]), textarea")];
   const label = (n) => n.name || n.getAttribute("aria-label");
   const typed = new Map(fields().filter((n) => n.value !== n.defaultValue).map((n) => [label(n), n.value]));
+  const writing = !force && fields().includes(focused) && { label: label(focused), start: focused.selectionStart, end: focused.selectionEnd, top: focused.scrollTop };
   const scrolls = [...document.querySelectorAll(".scroll")].map((n) => [n.scrollLeft, n.scrollTop]);
   const setup = state.phase === "setup";
   $("app").replaceChildren(el("div", { class: "stack" },
@@ -258,6 +262,12 @@ function draw(force = false) {
     peopleCards(),
     !setup && resultsCard()));
   for (const n of fields()) if (typed.has(label(n))) n.value = typed.get(label(n));
+  const again = writing && fields().find((n) => label(n) === writing.label);
+  if (again) {
+    again.focus({ preventScroll: true });
+    if (writing.start !== null) again.setSelectionRange(writing.start, writing.end);
+    again.scrollTop = writing.top;
+  }
   document.querySelectorAll(".scroll").forEach((n, i) => scrolls[i] && n.scrollTo(...scrolls[i]));
 }
 

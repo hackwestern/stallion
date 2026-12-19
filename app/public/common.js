@@ -25,13 +25,16 @@ export class Offline extends Error {}
 
 export async function api(path, body) {
   let res;
+  let data;
+  // Bad Wi-Fi can accept a request and never answer. Give up, so the phone can say it's offline.
+  const signal = AbortSignal.timeout(path.startsWith("/organizer") ? 30_000 : 8_000);
   try {
-    res = await fetch(`/api${path}`, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    res = await fetch(`/api${path}`, body === undefined ? { signal } : { signal, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (res.status < 502) data = await res.json();
   } catch {
     throw new Offline("Can't reach the server.");
   }
-  if (res.status >= 502) throw new Offline("Can't reach the server.");
-  const data = await res.json();
+  if (!data) throw new Offline("Can't reach the server.");
   if (!res.ok) throw Object.assign(new Error(data.error), { status: res.status });
   return data;
 }

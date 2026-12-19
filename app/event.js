@@ -8,6 +8,7 @@ const refuse = (message) => {
   throw new Refused(message);
 };
 
+const VERSION = 1; // raise this when SCHEMA changes
 const SCHEMA = `
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
@@ -126,6 +127,11 @@ export function readTeams(csv) {
  */
 export function openEvent(path, { now = Date.now } = {}) {
   const db = new DatabaseSync(path);
+  const version = db.prepare("PRAGMA user_version").get().user_version;
+  if (version !== VERSION && db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'visit'").get()) {
+    throw new Error("This event was saved by a different version of Stallion. Move stallion.db somewhere else to start a new event.");
+  }
+  db.exec(`PRAGMA user_version = ${VERSION}`);
   db.exec(SCHEMA);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
   const get = (sql, ...args) => db.prepare(sql).get(...args);
@@ -415,23 +421,28 @@ export function openEvent(path, { now = Date.now } = {}) {
    * Scores can only be compared if shared teams link all the judges. A judge
    * who replaced someone may share none, so send them to a team from the rest.
    */
+  /** The judges that shared teams link to the first team's judges. */
+  const linkedJudges = (seen) => {
+    const linked = new Set(seen[0]?.[1]);
+    for (let size = 0; size < linked.size; ) {
+      size = linked.size;
+      for (const [, judges] of seen) if ([...judges].some((j) => linked.has(j))) judges.forEach((j) => linked.add(j));
+    }
+    return linked;
+  };
+
   const bridge = (groups, free) => {
     let added = 0;
     for (const { prize, seenBy } of groups) {
       for (let tries = 0; tries < 50; tries++) {
         const seen = [...seenBy].filter(([, judges]) => judges.size > 0);
-        if (seen.length === 0) break;
-        const linked = new Set(seen[0][1]);
-        for (let size = 0; size < linked.size; ) {
-          size = linked.size;
-          for (const [, judges] of seen) if ([...judges].some((j) => linked.has(j))) judges.forEach((j) => linked.add(j));
-        }
+        const linked = linkedJudges(seen);
         const apart = ([, judges]) => ![...judges].some((j) => linked.has(j));
         if (!seen.some(apart)) break;
         const options = free.filter((j) => j.prize === prize).flatMap(({ id }) =>
           seen.filter((entry) => (linked.has(id) ? apart(entry) : !apart(entry)) && !entry[1].has(id)).map(([team, judges]) => ({ id, team, judges })));
-        // Only a judge who has seen a team, or will, joins the two sides.
-        const option = options.find(({ id }) => seen.some(([, judges]) => judges.has(id)));
+        // A judge who has already seen a team needs one visit. Someone new needs one on each side.
+        const option = options.find(({ id }) => seen.some(([, judges]) => judges.has(id))) ?? options[0];
         if (!option) break;
         let round = settings().round + 1;
         while (get("SELECT 1 FROM visit WHERE round = ? AND (judge_id = ? OR team_id = ?)", round, option.id, option.team)) round++;
@@ -445,10 +456,16 @@ export function openEvent(path, { now = Date.now } = {}) {
 
   /** What's still missing before the ranking is complete. */
   const gaps = () => {
-    const short = coverage((v) => v.ratings && !v.removed).flatMap(({ prize, need, seenBy }) =>
+    const scored = coverage((v) => v.ratings && !v.removed);
+    const unlinked = scored.filter(({ seenBy }) => {
+      const seen = [...seenBy].filter(([, judges]) => judges.size > 0);
+      const linked = linkedJudges(seen);
+      return seen.some(([, judges]) => ![...judges].some((j) => linked.has(j)));
+    }).map((g) => g.prize ?? "the main prizes");
+    const short = scored.flatMap(({ prize, need, seenBy }) =>
       [...seenBy].filter(([, judges]) => judges.size < need).map(([team, judges]) => ({ prize, team: exists("team", team).name, has: judges.size, need })));
     const owed = visits().filter((v) => counts(v) && !v.ratings && !v.absent).map((v) => ({ judge: v.judge, team: v.team }));
-    return { short, owed };
+    return { short, owed, unlinked };
   };
 
   /**
@@ -466,21 +483,23 @@ export function openEvent(path, { now = Date.now } = {}) {
     for (const v of visits()) {
       if (counts(v)) continue;
       if (v.round <= s.round) missedBy.add(`${v.judgeId}:${v.teamId}`);
-      else run("DELETE FROM visit WHERE id = ?", v.id);
+      else if (!v.ratings) run("DELETE FROM visit WHERE id = ?", v.id);
     }
     const groups = coverage(counts);
-    const free = all("SELECT id, prize FROM judge WHERE no_show = 0 AND submitted_at IS NULL ORDER BY id");
+    const free = all("SELECT id, prize FROM judge WHERE no_show = 0 ORDER BY submitted_at IS NOT NULL, id");
+    const submitted = all("SELECT id, name FROM judge WHERE submitted_at IS NOT NULL");
     const load = new Map(free.map((j) => [j.id, 0]));
     const missing = () => groups.flatMap(({ prize, need, seenBy }) =>
       [...seenBy].filter(([, judges]) => judges.size < need).map(([team, judges]) => ({ team, judges, prize, short: need - judges.size })))
       .sort((a, b) => b.short - a.short);
     let added = 0;
     for (let round = s.round + 1; missing().length > 0; round++) {
-      const busy = new Set(); // judges and teams already used this round
+      // Judges and teams already used this round.
+      const busy = new Set(all("SELECT judge_id, team_id FROM visit WHERE round = ?", round).flatMap((v) => [v.judge_id, `team ${v.team_id}`]));
       let placed = 0;
       for (const { team, judges, prize } of missing()) {
         if (busy.has(`team ${team}`)) continue;
-        const cost = (j) => (missedBy.has(`${j}:${team}`) ? 1000 : 0) + load.get(j);
+        const cost = (j) => (missedBy.has(`${j}:${team}`) ? 1000 : 0) + (submitted.some((s) => s.id === j) ? 100 : 0) + load.get(j);
         const judge = free.filter((j) => j.prize === prize && !busy.has(j.id) && !judges.has(j.id)).map((j) => j.id).sort((a, b) => cost(a) - cost(b))[0];
         if (judge === undefined) continue;
         place(round, judge, team);
@@ -489,19 +508,23 @@ export function openEvent(path, { now = Date.now } = {}) {
         load.set(judge, load.get(judge) + 1);
         placed++;
       }
-      if (placed === 0) break;
+      if (placed === 0 && round > settings().total) break;
       added += placed;
     }
     added += bridge(groups, free);
     set({ catchingUp: true });
-    return { added, waiting: visits().filter((v) => counts(v) && !v.ratings && !v.absent).length, unfilled: new Set(missing().map((m) => m.team)).size };
+    // Someone who already submitted but is needed again can score again.
+    const reopened = submitted.filter((j) => get("SELECT 1 FROM visit WHERE judge_id = ? AND round > ?", j.id, s.round));
+    for (const j of reopened) run("UPDATE judge SET submitted_at = NULL WHERE id = ?", j.id);
+    return { added, reopened: reopened.map((j) => j.name), waiting: visits().filter((v) => counts(v) && !v.ratings && !v.absent).length, unfilled: new Set(missing().map((m) => m.team)).size };
   });
 
   const finish = atomic((anyway = false) => {
     const s = settings();
     if (s.phase !== "judging" || roundIsOn(s)) refuse("End the round first.");
-    const { short } = gaps();
+    const { short, unlinked } = gaps();
     if (short.length > 0 && !anyway) refuse(`${short.length} ${short.length === 1 ? "team doesn't" : "teams don't"} have enough scores yet.`);
+    if (unlinked.length > 0 && !anyway) refuse(`Can't rank ${unlinked.join(" or ")} yet, because some judges share no teams with the rest. Plan catch-up rounds.`);
     set({ phase: "finished" });
   });
   const reopen = atomic(() => {
@@ -625,7 +648,7 @@ export function openEvent(path, { now = Date.now } = {}) {
       ...clockView(s),
       mainRounds: Math.max(0, ...list.filter((v) => v.prize === null).map((v) => v.round)),
       joinCode: s.joinCode,
-      ...(s.phase === "setup" ? { short: [], owed: [] } : gaps()),
+      ...(s.phase === "setup" ? { short: [], owed: [], unlinked: [] } : gaps()),
       prizes: allPrizes(),
       settings: { name: s.name, visits: s.visits, prizeVisits: s.prizeVisits, roundMinutes: s.roundMinutes, bufferSeconds: s.bufferSeconds, criteria: s.criteria },
       teams: all("SELECT id, name, room, table_no AS tableNo, absent FROM team ORDER BY table_no").map((t) => ({
